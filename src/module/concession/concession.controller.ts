@@ -1,13 +1,29 @@
 import {
-  Controller, Get, Post, Put, Delete, Body, Param,
-  ParseIntPipe, Query, UseGuards, HttpCode, HttpStatus,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  UseGuards,
 } from '@nestjs/common';
-import { ConcessionService } from './concession.service';
-import { CreateConcessionProductDto, UpdateConcessionProductDto } from './dto/concession.dto';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
+import { ConcessionService } from './concession.service';
+import {
+  CreateConcessionProductDto,
+  GetConcessionsQueryDto,
+  UpdateConcessionProductDto,
+} from './dto/concession.dto';
+import { ConcessionProduct } from './entities/concession-product.entity';
 
 @Controller('concessions')
 export class ConcessionController {
@@ -15,43 +31,48 @@ export class ConcessionController {
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body() dto: CreateConcessionProductDto) {
+  async create(
+    @Body() dto: CreateConcessionProductDto,
+  ): Promise<ApiResponse<ConcessionProduct>> {
     return this.concessionService.create(dto);
   }
 
   @Get()
   @HttpCode(HttpStatus.OK)
   async findAll(
-    @Query('page') page: number = 1,
-    @Query('pageSize') pageSize: number = 10,
-  ) {
-    return this.concessionService.findAll(page, pageSize);
+    @Query() query: GetConcessionsQueryDto,
+  ): Promise<ApiResponse<ConcessionProduct[]>> {
+    return this.concessionService.findAll(query);
   }
 
   @Get(':id')
   @HttpCode(HttpStatus.OK)
-  async findOne(@Param('id', ParseIntPipe) id: number) {
+  async findOne(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<ConcessionProduct>> {
     return this.concessionService.findOne(id);
   }
 
   @Put(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateConcessionProductDto,
-  ) {
+  ): Promise<ApiResponse<ConcessionProduct>> {
     return this.concessionService.update(id, dto);
   }
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
-  async remove(@Param('id', ParseIntPipe) id: number) {
+  async remove(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<null>> {
     return this.concessionService.remove(id);
   }
 }

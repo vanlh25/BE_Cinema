@@ -1,41 +1,82 @@
 import {
-  Controller, Get, Post, Put, Body, Param, ParseIntPipe,
-  Query, UseGuards, HttpCode, HttpStatus, Request,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
-import { BookingService } from './booking.service';
-import { HoldSeatsDto, CreateBookingDto } from './dto/booking.dto';
-import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
+import { Throttle } from '@nestjs/throttler';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
+import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
+import {
+  BookingService,
+  IHoldSeatsResponse,
+  IShowtimeSeatsResponse,
+  IUpdateConcessionsResponse,
+} from './booking.service';
+import {
+  CreateBookingDto,
+  HoldSeatsDto,
+  ReleaseSeatsDto,
+} from './dto/booking.dto';
+import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
+import { Booking } from './entities/booking.entity';
 
 @Controller('bookings')
 export class BookingController {
-  constructor(private readonly bookingService: BookingService) { }
+  constructor(private readonly bookingService: BookingService) {}
 
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async getAllBookings(
-    @Query('page') page: number = 1,
-    @Query('pageSize') pageSize: number = 10,
-  ) {
-    return this.bookingService.getAllBookings(page, pageSize);
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponse<Booking[]>> {
+    return this.bookingService.getAllBookings(query);
   }
 
   @Post('hold-seats')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async holdSeats(@Request() req, @Body() dto: HoldSeatsDto) {
+  async holdSeats(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
     return this.bookingService.holdSeats(req.user.id, dto);
+  }
+
+  @Post('release-seats')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async releaseSeats(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: ReleaseSeatsDto,
+  ): Promise<ApiResponse<null>> {
+    return this.bookingService.releaseSeats(req.user.id, dto);
   }
 
   @Post()
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
-  async createBooking(@Request() req, @Body() dto: CreateBookingDto) {
+  async createBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: CreateBookingDto,
+  ): Promise<ApiResponse<Booking>> {
     return this.bookingService.createBooking(req.user.id, dto);
   }
 
@@ -43,7 +84,10 @@ export class BookingController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
-  async staffHoldSeats(@Request() req, @Body() dto: HoldSeatsDto) {
+  async staffHoldSeats(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
     return this.bookingService.staffHoldSeats(req.user.id, dto);
   }
 
@@ -51,24 +95,18 @@ export class BookingController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.CREATED)
-  async staffCreateBooking(@Request() req, @Body() dto: CreateBookingDto) {
+  async staffCreateBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: CreateBookingDto,
+  ): Promise<ApiResponse<Booking>> {
     return this.bookingService.staffCreateBooking(req.user.id, dto);
-  }
-
-  @Put(':id/concessions')
-  @UseGuards(JwtAuthGuard)
-  @HttpCode(HttpStatus.OK)
-  async updateBookingConcessions(
-    @Request() req,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateBookingConcessionsDto,
-  ) {
-    return this.bookingService.updateBookingConcessions(id, req.user.id, dto);
   }
 
   @Get('showtime/:showtimeId/seats')
   @HttpCode(HttpStatus.OK)
-  async getBookedSeatsForShowtime(@Param('showtimeId', ParseIntPipe) showtimeId: number) {
+  async getBookedSeatsForShowtime(
+    @Param('showtimeId', ParseIntPipe) showtimeId: number,
+  ): Promise<ApiResponse<IShowtimeSeatsResponse>> {
     return this.bookingService.getBookedSeatsForShowtime(showtimeId);
   }
 
@@ -76,10 +114,40 @@ export class BookingController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async getUserBookingHistory(
-    @Request() req,
-    @Query('page') page: number = 1,
-    @Query('pageSize') pageSize: number = 10,
-  ) {
-    return this.bookingService.getUserBookingHistory(req.user.id, page, pageSize);
+    @Req() req: IAuthenticatedRequest,
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponse<Booking[]>> {
+    return this.bookingService.getUserBookingHistory(req.user.id, query);
+  }
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async getBookingDetail(
+    @Req() req: IAuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<Booking>> {
+    return this.bookingService.getBookingDetail(id, req.user);
+  }
+
+  @Put(':id/concessions')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async updateBookingConcessions(
+    @Req() req: IAuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateBookingConcessionsDto,
+  ): Promise<ApiResponse<IUpdateConcessionsResponse>> {
+    return this.bookingService.updateBookingConcessions(id, req.user, dto);
+  }
+
+  @Post(':id/cancel')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async cancelBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<null>> {
+    return this.bookingService.cancelBooking(id, req.user);
   }
 }

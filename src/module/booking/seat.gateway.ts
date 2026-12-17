@@ -1,96 +1,169 @@
+import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import {
-  WebSocketGateway,
-  WebSocketServer,
-  SubscribeMessage,
-  MessageBody,
   ConnectedSocket,
-  OnGatewayInit,
+  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
+  SubscribeMessage,
+  WebSocketGateway,
+  WebSocketServer,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
-import { Server, Socket } from 'socket.io';
+import { Server } from 'socket.io';
+import { DataSource } from 'typeorm';
+import { ENV_VARS } from '../../constants/env.constants';
+import {
+  extractSocketAccessToken,
+  getAllowedCorsOrigins,
+  ISocketWithUser,
+  verifySocketAccessToken,
+} from '../../core/security/jwt/ws-auth.helper';
+import { RedisService } from '../redis/redis.service';
+
+interface IShowtimeRoomPayload {
+  showtimeId?: number;
+}
+
+const MAX_SHOWTIME_ROOMS_PER_CLIENT = 5;
 
 /**
- * SeatGateway – WebSocket Gateway cho Seat Map Realtime
+ * WebSocket Gateway đồng bộ trạng thái sơ đồ ghế realtime theo từng room suất chiếu.
+ * Khách vãng lai được xem sơ đồ ghế (chỉ đọc), nếu có JWT thì xác thực nghiêm ngặt;
+ * mọi thao tác giữ/nhả ghế đều đi qua REST API có JwtAuthGuard.
  */
 @WebSocketGateway({
   namespace: '/seat',
   cors: {
-    origin: true,
+    origin: getAllowedCorsOrigins(),
     credentials: true,
   },
 })
 export class SeatGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server: Server;
 
   private readonly logger = new Logger(SeatGateway.name);
 
-  // ─── Lifecycle Hooks ──────────────────────────────────────────────────
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    private readonly redisService: RedisService,
+    private readonly dataSource: DataSource,
+  ) {}
 
-  afterInit() {
+  afterInit(): void {
     this.logger.log('SeatGateway initialized – namespace: /seat');
   }
 
-  handleConnection(client: Socket) {
-    this.logger.debug(`Client connected: ${client.id}`);
+  /**
+   * Kiểm tra JWT khi kết nối có mang token; từ chối ngay nếu token giả mạo, hết hạn hoặc bị thu hồi.
+   */
+  async handleConnection(client: ISocketWithUser): Promise<void> {
+    client.data.joinedShowtimes = new Set<number>();
+
+    const token = extractSocketAccessToken(client);
+    if (!token) {
+      this.logger.debug(`Guest client connected to /seat: ${client.id}`);
+      return;
+    }
+
+    const accessSecret = this.configService.get<string>(
+      ENV_VARS.JWT_ACCESS_SECRET,
+    );
+    if (!accessSecret) {
+      client.disconnect(true);
+      return;
+    }
+
+    const user = await verifySocketAccessToken(
+      token,
+      accessSecret,
+      this.jwtService,
+      this.redisService,
+      this.dataSource,
+    );
+
+    if (!user) {
+      client.emit('error', {
+        message: 'Token xác thực không hợp lệ hoặc đã hết hạn',
+      });
+      client.disconnect(true);
+      return;
+    }
+
+    client.data.user = user;
+    this.logger.debug(
+      `Authenticated client connected to /seat: ${client.id} (user #${user.id})`,
+    );
   }
 
-  handleDisconnect(client: Socket) {
-    this.logger.debug(`Client disconnected: ${client.id}`);
+  handleDisconnect(client: ISocketWithUser): void {
+    client.data.joinedShowtimes?.clear();
+    this.logger.debug(`Client disconnected from /seat: ${client.id}`);
   }
-
-  // ─── Client → Server Events ───────────────────────────────────────────
 
   /**
-   * Client join vào room của suất chiếu để nhận seat-update realtime.
-   * Emit: "joined" xác nhận thành công.
+   * Đăng ký theo dõi trạng thái ghế realtime của một suất chiếu cụ thể.
    */
   @SubscribeMessage('join-showtime')
   async handleJoinShowtime(
-    @MessageBody() data: { showtimeId: number },
-    @ConnectedSocket() client: Socket,
-  ) {
-    const { showtimeId } = data;
-
-    if (!showtimeId || isNaN(Number(showtimeId))) {
+    @MessageBody() data: IShowtimeRoomPayload | undefined,
+    @ConnectedSocket() client: ISocketWithUser,
+  ): Promise<void> {
+    const showtimeId = Number(data?.showtimeId);
+    if (!Number.isInteger(showtimeId) || showtimeId <= 0) {
       client.emit('error', { message: 'showtimeId không hợp lệ' });
       return;
     }
 
-    const room = this.getRoomName(Number(showtimeId));
+    const joined = client.data.joinedShowtimes ?? new Set<number>();
+    client.data.joinedShowtimes = joined;
+
+    // Giới hạn số lượng room mỗi kết nối có thể tham gia đồng thời để chống lạm dụng tài nguyên
+    if (!joined.has(showtimeId) && joined.size >= MAX_SHOWTIME_ROOMS_PER_CLIENT) {
+      const oldestShowtimeId = joined.values().next().value;
+      if (oldestShowtimeId !== undefined) {
+        await client.leave(this.getRoomName(oldestShowtimeId));
+        joined.delete(oldestShowtimeId);
+      }
+    }
+
+    const room = this.getRoomName(showtimeId);
     await client.join(room);
+    joined.add(showtimeId);
 
     this.logger.debug(`Client ${client.id} joined room: ${room}`);
-
     client.emit('joined', {
-      showtimeId: Number(showtimeId),
-      message: `Đã join room suất chiếu #${showtimeId}. Lắng nghe event "seat-update" để nhận trạng thái ghế realtime.`,
+      showtimeId,
+      message: `Đã kết nối sơ đồ ghế suất chiếu #${showtimeId}.`,
     });
   }
 
   /**
-   * Client rời khỏi room của suất chiếu.
+   * Rời khỏi room của suất chiếu khi người dùng đóng màn hình chọn ghế.
    */
   @SubscribeMessage('leave-showtime')
   async handleLeaveShowtime(
-    @MessageBody() data: { showtimeId: number },
-    @ConnectedSocket() client: Socket,
-  ) {
-    const { showtimeId } = data;
-    const room = this.getRoomName(Number(showtimeId));
+    @MessageBody() data: IShowtimeRoomPayload | undefined,
+    @ConnectedSocket() client: ISocketWithUser,
+  ): Promise<void> {
+    const showtimeId = Number(data?.showtimeId);
+    if (!Number.isInteger(showtimeId) || showtimeId <= 0) {
+      return;
+    }
+
+    const room = this.getRoomName(showtimeId);
     await client.leave(room);
+    client.data.joinedShowtimes?.delete(showtimeId);
     this.logger.debug(`Client ${client.id} left room: ${room}`);
   }
 
-  // ─── Server → Client Broadcasts ───────────────────────────────────────
-
   /**
-   * @param showtimeId  ID suất chiếu
-   * @param heldSeatIds       Danh sách ghế đang bị giữ tạm (Redis hold, 5 phút)
-   * @param bookedSeatIds     Danh sách ghế đã được đặt chính thức (CONFIRMED)
+   * Phát cập nhật trạng thái ghế tới đúng room của suất chiếu (không broadcast toàn hệ thống).
    */
   emitSeatUpdate(
     showtimeId: number,
@@ -98,7 +171,9 @@ export class SeatGateway
     bookedSeatIds: number[],
   ): void {
     const room = this.getRoomName(showtimeId);
-    const allUnavailableSeatIds = [...new Set([...heldSeatIds, ...bookedSeatIds])];
+    const allUnavailableSeatIds = [
+      ...new Set([...heldSeatIds, ...bookedSeatIds]),
+    ];
 
     this.server.to(room).emit('seat-update', {
       showtimeId,

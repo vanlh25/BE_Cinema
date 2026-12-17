@@ -1,82 +1,125 @@
-import { IsNumber, IsNotEmpty, IsArray, IsOptional, IsString, IsEnum, Min } from 'class-validator';
 import { Type } from 'class-transformer';
-import { EBookingSource } from '../enums/booking.enum';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+
+export const MAX_SEATS_PER_BOOKING = 8;
+export const MAX_CONCESSION_ITEMS = 20;
+export const MAX_QUANTITY_PER_CONCESSION = 20;
 
 export class HoldSeatsDto {
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'ID suất chiếu phải là số nguyên' })
+  @Min(1, { message: 'ID suất chiếu không hợp lệ' })
   showtimeId: number;
 
-  @IsArray()
-  @IsNumber({}, { each: true })
-  @IsNotEmpty()
+  @IsArray({ message: 'Danh sách ghế phải là mảng' })
+  @ArrayMinSize(1, { message: 'Vui lòng chọn ít nhất 1 ghế' })
+  @ArrayMaxSize(MAX_SEATS_PER_BOOKING, {
+    message: `Chỉ được giữ tối đa ${MAX_SEATS_PER_BOOKING} ghế mỗi lần đặt`,
+  })
+  @ArrayUnique({ message: 'Danh sách ghế không được chứa phần tử trùng lặp' })
+  @Type(() => Number)
+  @IsInt({ each: true, message: 'Mỗi ID ghế phải là số nguyên' })
+  @Min(1, { each: true, message: 'ID ghế phải lớn hơn 0' })
   seatIds: number[];
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'ID khách hàng phải là số nguyên' })
+  @Min(1, { message: 'ID khách hàng không hợp lệ' })
   customerId?: number;
+}
+
+export class ReleaseSeatsDto {
+  @Type(() => Number)
+  @IsInt({ message: 'ID suất chiếu phải là số nguyên' })
+  @Min(1, { message: 'ID suất chiếu không hợp lệ' })
+  showtimeId: number;
+
+  @IsArray({ message: 'Danh sách ghế phải là mảng' })
+  @ArrayMinSize(1, { message: 'Vui lòng chọn ít nhất 1 ghế để nhả' })
+  @ArrayMaxSize(MAX_SEATS_PER_BOOKING, {
+    message: `Chỉ được nhả tối đa ${MAX_SEATS_PER_BOOKING} ghế mỗi lần`,
+  })
+  @ArrayUnique({ message: 'Danh sách ghế không được trùng lặp' })
+  @Type(() => Number)
+  @IsInt({ each: true, message: 'Mỗi ID ghế phải là số nguyên' })
+  @Min(1, { each: true, message: 'ID ghế phải lớn hơn 0' })
+  seatIds: number[];
 }
 
 export class ConcessionItemDto {
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'ID sản phẩm phải là số nguyên' })
+  @Min(1, { message: 'ID sản phẩm không hợp lệ' })
   productId: number;
 
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
-  @Min(1)
+  @IsInt({ message: 'Số lượng sản phẩm phải là số nguyên' })
+  @Min(1, { message: 'Số lượng tối thiểu là 1' })
+  @Max(MAX_QUANTITY_PER_CONCESSION, {
+    message: `Số lượng mỗi sản phẩm tối đa là ${MAX_QUANTITY_PER_CONCESSION}`,
+  })
   quantity: number;
 }
 
 export class CreateBookingDto {
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'ID suất chiếu phải là số nguyên' })
+  @Min(1, { message: 'ID suất chiếu không hợp lệ' })
   showtimeId: number;
 
-  @IsArray()
-  @IsNumber({}, { each: true })
-  @IsNotEmpty()
+  @IsArray({ message: 'Danh sách ghế phải là mảng' })
+  @ArrayMinSize(1, { message: 'Vui lòng chọn ít nhất 1 ghế' })
+  @ArrayMaxSize(MAX_SEATS_PER_BOOKING, {
+    message: `Chỉ được đặt tối đa ${MAX_SEATS_PER_BOOKING} ghế mỗi đơn`,
+  })
+  @ArrayUnique({ message: 'Danh sách ghế không được chứa phần tử trùng lặp' })
+  @Type(() => Number)
+  @IsInt({ each: true, message: 'Mỗi ID ghế phải là số nguyên' })
+  @Min(1, { each: true, message: 'ID ghế phải lớn hơn 0' })
   seatIds: number[];
 
-  @IsArray()
   @IsOptional()
+  @IsArray({ message: 'Danh sách bắp nước phải là mảng' })
+  @ArrayMaxSize(MAX_CONCESSION_ITEMS, {
+    message: `Chỉ được chọn tối đa ${MAX_CONCESSION_ITEMS} loại bắp nước`,
+  })
+  @ValidateNested({ each: true })
   @Type(() => ConcessionItemDto)
   concessions?: ConcessionItemDto[];
 
-  @IsString()
   @IsOptional()
+  @IsString({ message: 'Mã khuyến mãi phải là chuỗi ký tự' })
+  @MaxLength(50, { message: 'Mã khuyến mãi tối đa 50 ký tự' })
   promotionCode?: string;
 
-  @IsEnum(EBookingSource)
   @IsOptional()
-  source?: EBookingSource;
-
-  /**
-   * Số điểm tích lũy muốn sử dụng để giảm giá đơn hàng.
-   * 1 điểm = 1 VNĐ. Tối đa 20% tổng giá trị đơn hàng.
-   */
   @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  @Min(0)
+  @IsInt({ message: 'Số điểm sử dụng phải là số nguyên' })
+  @Min(0, { message: 'Số điểm sử dụng không được âm' })
   pointsToUse?: number;
 
-  /**
-   * ID của sản phẩm combo muốn đổi bằng điểm tích lũy.
-   * Nếu cung cấp, toàn bộ giá của combo đó sẽ được thanh toán bằng điểm.
-   */
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'ID combo đổi điểm phải là số nguyên' })
+  @Min(1, { message: 'ID combo đổi điểm không hợp lệ' })
   redeemConcessionId?: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'ID khách hàng phải là số nguyên' })
+  @Min(1, { message: 'ID khách hàng không hợp lệ' })
   customerId?: number;
 }
