@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary, UploadApiResponse } from 'cloudinary';
 import 'multer';
 import * as streamifier from 'streamifier';
-import { ENV_VARS } from 'src/constants/env.constants';
+import { ENV_VARS } from '../../constants/env.constants';
 
 @Injectable()
 export class CloudinaryService {

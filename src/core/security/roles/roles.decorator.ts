@@ -1,5 +1,5 @@
 import { SetMetadata } from '@nestjs/common';
-import { EUserRole } from 'src/module/users/enums/user.enum';
+import { EUserRole } from '../../../module/users/enums/user.enum';
 
 export const ROLES_KEY = 'roles';
 
