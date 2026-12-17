@@ -1,0 +1,338 @@
+import { HttpStatus } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { CustomException } from '../../core/exceptions/custom.exception';
+import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import { Seat } from '../cinema/entities/seat.entity';
+import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
+import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { Promotion } from '../promotion/entities/promotion.entity';
+import { RedisService } from '../redis/redis.service';
+import { Showtime } from '../showtime/entities/showtime.entity';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { Ticket } from '../ticket/entities/ticket.entity';
+import { User } from '../users/entities/user.entity';
+import { EUserRole, EUserStatus } from '../users/enums/user.enum';
+import { BookingService } from './booking.service';
+import { BookingConcession } from './entities/booking-concession.entity';
+import { Booking } from './entities/booking.entity';
+import { SeatHold } from './entities/seat-hold.entity';
+import { EBookingStatus, ESeatHoldStatus } from './enums/booking.enum';
+import { SeatGateway } from './seat.gateway';
+
+describe('BookingService', () => {
+  let service: BookingService;
+
+  const createRepoMock = () => ({
+    find: jest.fn(),
+    findOne: jest.fn(),
+    findAndCount: jest.fn(),
+    delete: jest.fn(),
+    create: jest.fn((x: unknown) => x),
+    save: jest.fn((x: unknown) => Promise.resolve(x)),
+  });
+
+  let bookingRepo: ReturnType<typeof createRepoMock>;
+  let bookingConcessionRepo: ReturnType<typeof createRepoMock>;
+  let seatHoldRepo: ReturnType<typeof createRepoMock>;
+  let seatRepo: ReturnType<typeof createRepoMock>;
+  let ticketRepo: ReturnType<typeof createRepoMock>;
+  let ticketPriceRepo: ReturnType<typeof createRepoMock>;
+  let showtimeRepo: ReturnType<typeof createRepoMock>;
+  let concessionRepo: ReturnType<typeof createRepoMock>;
+  let promotionRepo: ReturnType<typeof createRepoMock>;
+  let userRepo: ReturnType<typeof createRepoMock>;
+  let redisServiceMock: {
+    holdSeatsAtomic: jest.Mock;
+    getSeatHolders: jest.Mock;
+    releaseSeatsByOwner: jest.Mock;
+    extendSeatHoldTTL: jest.Mock;
+    getHeldSeatIds: jest.Mock;
+  };
+  let seatGatewayMock: { emitSeatUpdate: jest.Mock };
+  let eventEmitterMock: { emit: jest.Mock };
+  let queryRunnerMock: {
+    connect: jest.Mock;
+    startTransaction: jest.Mock;
+    commitTransaction: jest.Mock;
+    rollbackTransaction: jest.Mock;
+    release: jest.Mock;
+    manager: {
+      findOne: jest.Mock;
+      find: jest.Mock;
+      create: jest.Mock;
+      save: jest.Mock;
+      update: jest.Mock;
+      delete: jest.Mock;
+      createQueryBuilder: jest.Mock;
+    };
+  };
+  let dataSourceMock: {
+    createQueryRunner: jest.Mock;
+    transaction: jest.Mock;
+  };
+
+  const customerUser: IAuthenticatedUser = {
+    id: 10,
+    email: 'customer@example.com',
+    fullName: 'Khách A',
+    role: EUserRole.CUSTOMER,
+    status: EUserStatus.ACTIVE,
+    loyaltyPoints: 10000,
+  };
+
+  const otherCustomer: IAuthenticatedUser = {
+    id: 20,
+    email: 'other@example.com',
+    fullName: 'Khách B',
+    role: EUserRole.CUSTOMER,
+    status: EUserStatus.ACTIVE,
+    loyaltyPoints: 0,
+  };
+
+  beforeEach(async () => {
+    bookingRepo = createRepoMock();
+    bookingConcessionRepo = createRepoMock();
+    seatHoldRepo = createRepoMock();
+    seatRepo = createRepoMock();
+    ticketRepo = createRepoMock();
+    ticketPriceRepo = createRepoMock();
+    showtimeRepo = createRepoMock();
+    concessionRepo = createRepoMock();
+    promotionRepo = createRepoMock();
+    userRepo = createRepoMock();
+
+    redisServiceMock = {
+      holdSeatsAtomic: jest.fn(),
+      getSeatHolders: jest.fn(),
+      releaseSeatsByOwner: jest.fn().mockResolvedValue(1),
+      extendSeatHoldTTL: jest.fn().mockResolvedValue(1),
+      getHeldSeatIds: jest.fn().mockResolvedValue([]),
+    };
+
+    seatGatewayMock = { emitSeatUpdate: jest.fn() };
+    eventEmitterMock = { emit: jest.fn() };
+
+    const qbMock = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+
+    queryRunnerMock = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      manager: {
+        findOne: jest.fn(),
+        find: jest.fn().mockResolvedValue([]),
+        create: jest.fn((_entity: unknown, data: unknown) => data),
+        save: jest.fn((_entity: unknown, data: unknown) =>
+          Promise.resolve({ id: 500, ...(data as object) }),
+        ),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        delete: jest.fn().mockResolvedValue({ affected: 1 }),
+        createQueryBuilder: jest.fn().mockReturnValue(qbMock),
+      },
+    };
+
+    dataSourceMock = {
+      createQueryRunner: jest.fn().mockReturnValue(queryRunnerMock),
+      transaction: jest.fn(async (cb: (manager: unknown) => Promise<void>) =>
+        cb(queryRunnerMock.manager),
+      ),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        BookingService,
+        { provide: getRepositoryToken(Booking), useValue: bookingRepo },
+        {
+          provide: getRepositoryToken(BookingConcession),
+          useValue: bookingConcessionRepo,
+        },
+        { provide: getRepositoryToken(SeatHold), useValue: seatHoldRepo },
+        { provide: getRepositoryToken(Seat), useValue: seatRepo },
+        { provide: getRepositoryToken(Ticket), useValue: ticketRepo },
+        { provide: getRepositoryToken(TicketPrice), useValue: ticketPriceRepo },
+        { provide: getRepositoryToken(Showtime), useValue: showtimeRepo },
+        {
+          provide: getRepositoryToken(ConcessionProduct),
+          useValue: concessionRepo,
+        },
+        { provide: getRepositoryToken(Promotion), useValue: promotionRepo },
+        { provide: getRepositoryToken(User), useValue: userRepo },
+        { provide: getDataSourceToken(), useValue: dataSourceMock },
+        { provide: RedisService, useValue: redisServiceMock },
+        { provide: SeatGateway, useValue: seatGatewayMock },
+        { provide: EventEmitter2, useValue: eventEmitterMock },
+      ],
+    }).compile();
+
+    service = module.get<BookingService>(BookingService);
+  });
+
+  describe('holdSeats', () => {
+    it('chặn giữ lại ghế đã có SeatHold(CONFIRMED) trong PostgreSQL để không ghi đè ghế đã bán', async () => {
+      const futureStart = new Date(Date.now() + 60 * 60 * 1000);
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        status: EShowtimeStatus.SCHEDULED,
+        publicStartTime: futureStart,
+      });
+      seatRepo.find.mockResolvedValue([
+        { id: 101, roomId: 2, status: ESeatStatus.EMPTY, row: 'A', number: 1 },
+      ]);
+      seatHoldRepo.find.mockResolvedValue([{ seatId: 101 }]);
+      ticketRepo.find.mockResolvedValue([]);
+
+      try {
+        await service.holdSeats(customerUser.id, {
+          showtimeId: 1,
+          seatIds: [101],
+        });
+        fail('Kỳ vọng phải chặn ghế đã bán');
+      } catch (error) {
+        expect(error).toBeInstanceOf(CustomException);
+        expect((error as CustomException).getStatus()).toBe(
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      expect(redisServiceMock.holdSeatsAtomic).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createBooking', () => {
+    it('rollback transaction và ném 409 nếu 2 request song song chỉ cập nhật được thiếu SeatHold', async () => {
+      const futureStart = new Date(Date.now() + 60 * 60 * 1000);
+      redisServiceMock.getSeatHolders.mockResolvedValue(
+        new Map<number, number | null>([
+          [101, customerUser.id],
+          [102, customerUser.id],
+        ]),
+      );
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        movieId: 3,
+        status: EShowtimeStatus.SCHEDULED,
+        publicStartTime: futureStart,
+      });
+      seatRepo.find.mockResolvedValue([
+        {
+          id: 101,
+          roomId: 2,
+          status: ESeatStatus.EMPTY,
+          room: { roomType: ERoomType.STANDARD },
+        },
+        {
+          id: 102,
+          roomId: 2,
+          status: ESeatStatus.EMPTY,
+          room: { roomType: ERoomType.STANDARD },
+        },
+      ]);
+      ticketPriceRepo.find.mockResolvedValue([
+        { roomType: ERoomType.STANDARD, price: 80000 },
+      ]);
+      queryRunnerMock.manager.findOne.mockResolvedValue({ id: customerUser.id });
+      // Chỉ cập nhật được 1/2 ghế -> phải rollback toàn bộ transaction
+      queryRunnerMock.manager.update.mockResolvedValue({ affected: 1 });
+
+      await expect(
+        service.createBooking(customerUser.id, {
+          showtimeId: 1,
+          seatIds: [101, 102],
+        }),
+      ).rejects.toThrow(CustomException);
+
+      expect(queryRunnerMock.rollbackTransaction).toHaveBeenCalledTimes(1);
+      expect(queryRunnerMock.commitTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Chống IDOR (getBookingDetail & cancelBooking)', () => {
+    it('chặn khách hàng khác xem chi tiết đơn đặt vé không thuộc sở hữu (403)', async () => {
+      bookingRepo.findOne.mockResolvedValue({
+        id: 88,
+        userId: customerUser.id,
+        staffId: null,
+      });
+
+      try {
+        await service.getBookingDetail(88, otherCustomer);
+        fail('Kỳ vọng phải chặn IDOR 403');
+      } catch (error) {
+        expect(error).toBeInstanceOf(CustomException);
+        expect((error as CustomException).getStatus()).toBe(
+          HttpStatus.FORBIDDEN,
+        );
+      }
+    });
+
+    it('chặn khách hàng khác hủy đơn PENDING của chủ đơn và rollback transaction', async () => {
+      queryRunnerMock.manager.findOne.mockResolvedValue({
+        id: 88,
+        userId: customerUser.id,
+        staffId: null,
+        status: EBookingStatus.PENDING,
+      });
+
+      try {
+        await service.cancelBooking(88, otherCustomer);
+        fail('Kỳ vọng phải chặn IDOR 403');
+      } catch (error) {
+        expect(error).toBeInstanceOf(CustomException);
+        expect((error as CustomException).getStatus()).toBe(
+          HttpStatus.FORBIDDEN,
+        );
+      }
+
+      expect(queryRunnerMock.rollbackTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('cho phép chủ đơn hủy đơn PENDING, hoàn điểm + voucher + kho và nhả khóa ghế theo owner', async () => {
+      queryRunnerMock.manager.findOne.mockResolvedValue({
+        id: 90,
+        userId: customerUser.id,
+        staffId: null,
+        showtimeId: 5,
+        promotionId: 12,
+        bookingCode: 'BK-TEST-01',
+        pointsUsed: 5000,
+        status: EBookingStatus.PENDING,
+      });
+      queryRunnerMock.manager.find
+        .mockResolvedValueOnce([{ seatId: 101 }, { seatId: 102 }])
+        .mockResolvedValueOnce([{ productId: 4, quantity: 2 }]);
+      seatHoldRepo.find.mockResolvedValue([]);
+
+      const result = await service.cancelBooking(90, customerUser);
+
+      expect(result.success).toBe(true);
+      expect(queryRunnerMock.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(queryRunnerMock.manager.update).toHaveBeenCalledWith(
+        Booking,
+        { id: 90 },
+        { status: EBookingStatus.CANCELLED },
+      );
+      expect(queryRunnerMock.manager.update).toHaveBeenCalledWith(
+        SeatHold,
+        { bookingId: 90 },
+        { status: ESeatHoldStatus.RELEASED },
+      );
+      expect(redisServiceMock.releaseSeatsByOwner).toHaveBeenCalledWith(
+        5,
+        [101, 102],
+        customerUser.id,
+      );
+    });
+  });
+});

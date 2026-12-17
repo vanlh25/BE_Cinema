@@ -1,18 +1,45 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Notification } from './entities/notification.entity';
+import { MoreThan, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
+import { CustomException } from '../../core/exceptions/custom.exception';
+import { Booking } from '../booking/entities/booking.entity';
+import { EBookingStatus } from '../booking/enums/booking.enum';
+import { EDiscountType } from '../promotion/enums/promotion.enum';
+import { User } from '../users/entities/user.entity';
+import { EUserStatus } from '../users/enums/user.enum';
+import { Notification } from './entities/notification.entity';
 import { ENotificationType } from './enums/notification.enum';
 import { NotificationGateway } from './notification.gateway';
-import { OnEvent } from '@nestjs/event-emitter';
-import { Booking } from '../booking/entities/booking.entity';
-import { User } from '../users/entities/user.entity';
-import { EBookingStatus } from '../booking/enums/booking.enum';
-import { EUserStatus } from '../users/enums/user.enum';
+
+export interface INotificationCreatePayload {
+  userId: number;
+  subject: string;
+  content: string;
+  type: ENotificationType;
+  link?: string;
+}
+
+export interface IShowtimeEventPayload {
+  showtimeId: number;
+  movieTitle: string;
+}
+
+export interface IPromotionCreatedPayload {
+  code: string;
+  discountType: EDiscountType;
+  discountValue: number;
+}
+
+const PROMOTION_USER_BATCH_SIZE = 500;
+const NOTIFICATION_INSERT_CHUNK = 100;
 
 @Injectable()
 export class NotificationService {
+  private readonly logger = new Logger(NotificationService.name);
+
   constructor(
     @InjectRepository(Notification)
     private readonly notificationRepository: Repository<Notification>,
@@ -24,156 +51,172 @@ export class NotificationService {
   ) {}
 
   /**
-   * Lắng nghe sự kiện để tạo thông báo chung
+   * Lắng nghe sự kiện tạo thông báo đơn lẻ và đẩy realtime tới đúng user.
    */
   @OnEvent('notification.create')
-  async handleNotificationCreateEvent(payload: {
-    userId: number;
-    subject: string;
-    content: string;
-    type: ENotificationType;
-    link?: string;
-  }) {
-    const notification = this.notificationRepository.create({
-      ...payload,
-      isSent: true,
-      sentAt: new Date(),
-    });
-    const savedNotification = await this.notificationRepository.save(notification);
-    this.notificationGateway.emitNewNotification(payload.userId, savedNotification);
-  }
-
-  /**
-   * Lắng nghe sự kiện suất chiếu bị hủy
-   */
-  @OnEvent('showtime.cancelled')
-  async handleShowtimeCancelled(payload: { showtimeId: number; movieTitle: string }) {
-    const bookings = await this.bookingRepository.find({
-      where: [
-        { showtimeId: payload.showtimeId, status: EBookingStatus.PAID },
-        { showtimeId: payload.showtimeId, status: EBookingStatus.PENDING },
-      ],
-      select: ['userId', 'bookingCode'],
-    });
-
-    const notifications = bookings
-      .filter((b) => b.userId)
-      .map((booking) => {
-        return this.notificationRepository.create({
-          userId: booking.userId,
-          subject: 'Suất chiếu bị hủy',
-          content: `Rất tiếc, suất chiếu phim "${payload.movieTitle}" của đơn hàng ${booking.bookingCode} đã bị hủy. Vui lòng liên hệ CSKH để được hỗ trợ.`,
-          type: ENotificationType.SYSTEM,
-          isSent: true,
-          sentAt: new Date(),
-        });
-      });
-
-    if (notifications.length > 0) {
-      const savedNotifications = await this.notificationRepository.save(notifications);
-      savedNotifications.forEach((n) => {
-        this.notificationGateway.emitNewNotification(n.userId, n);
-      });
-    }
-  }
-
-  /**
-   * Lắng nghe sự kiện suất chiếu bị thay đổi giờ/phòng
-   */
-  @OnEvent('showtime.changed')
-  async handleShowtimeChanged(payload: { showtimeId: number; movieTitle: string }) {
-    const bookings = await this.bookingRepository.find({
-      where: [
-        { showtimeId: payload.showtimeId, status: EBookingStatus.PAID },
-        { showtimeId: payload.showtimeId, status: EBookingStatus.PENDING },
-      ],
-      select: ['userId', 'bookingCode'],
-    });
-
-    const notifications = bookings
-      .filter((b) => b.userId)
-      .map((booking) => {
-        return this.notificationRepository.create({
-          userId: booking.userId,
-          subject: 'Thay đổi thông tin suất chiếu',
-          content: `Suất chiếu phim "${payload.movieTitle}" của đơn hàng ${booking.bookingCode} vừa có sự thay đổi về giờ hoặc phòng chiếu. Vui lòng kiểm tra lại chi tiết vé.`,
-          type: ENotificationType.SYSTEM,
-          isSent: true,
-          sentAt: new Date(),
-          link: '/booking-history',
-        });
-      });
-
-    if (notifications.length > 0) {
-      const savedNotifications = await this.notificationRepository.save(notifications);
-      savedNotifications.forEach((n) => {
-        this.notificationGateway.emitNewNotification(n.userId, n);
-      });
-    }
-  }
-
-  /**
-   * Lắng nghe sự kiện có mã khuyến mãi mới
-   */
-  @OnEvent('promotion.created')
-  async handlePromotionCreated(promotion: any) {
-    const users = await this.userRepository.find({
-      where: { status: EUserStatus.ACTIVE },
-      select: ['id'],
-    });
-
-    const discountText =
-      promotion.discountType === 'PERCENTAGE'
-        ? `${promotion.discountValue}%`
-        : `${promotion.discountValue.toLocaleString('vi-VN')} VNĐ`;
-
-    const notifications = users.map((user) => {
-      return this.notificationRepository.create({
-        userId: user.id,
-        subject: 'Mã khuyến mãi mới',
-        content: `Mã giảm giá mới dành cho bạn: Nhập ${promotion.code} để được giảm ${discountText}. Nhanh tay đặt vé ngay!`,
-        type: ENotificationType.PROMOTION,
+  async handleNotificationCreateEvent(
+    payload: INotificationCreatePayload,
+  ): Promise<void> {
+    try {
+      const notification = this.notificationRepository.create({
+        userId: payload.userId,
+        subject: payload.subject,
+        content: payload.content,
+        type: payload.type,
+        link: payload.link ?? null,
         isSent: true,
         sentAt: new Date(),
       });
-    });
-
-    if (notifications.length > 0) {
-      // Để tối ưu, insert hàng loạt
-      const savedNotifications = await this.notificationRepository.save(notifications, { chunk: 100 });
-      savedNotifications.forEach((n) => {
-        this.notificationGateway.emitNewNotification(n.userId, n);
-      });
+      const savedNotification =
+        await this.notificationRepository.save(notification);
+      this.notificationGateway.emitNewNotification(
+        payload.userId,
+        savedNotification,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Không thể tạo thông báo cho user #${payload.userId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
     }
   }
 
   /**
-   * Lấy danh sách thông báo của user
+   * Lắng nghe sự kiện suất chiếu bị hủy để thông báo cho các khách đã có đơn.
    */
-  async getUserNotifications(userId: number, page: number = 1, pageSize: number = 10): Promise<ApiResponse<Notification[]>> {
-    const skip = (page - 1) * pageSize;
-    const [notifications, totalItems] = await this.notificationRepository.findAndCount({
-      where: { userId },
-      order: { createdAt: 'DESC' },
-      skip,
-      take: pageSize,
-    });
-    const totalPages = Math.ceil(totalItems / pageSize);
-    const response = new ApiResponse(true, 'Lấy danh sách thông báo thành công', notifications);
-    response.pagination = { page: Number(page), pageSize: Number(pageSize), totalItems, totalPages };
-    return response;
+  @OnEvent('showtime.cancelled')
+  async handleShowtimeCancelled(payload: IShowtimeEventPayload): Promise<void> {
+    await this.notifyBookingsByShowtime(
+      payload.showtimeId,
+      'Suất chiếu bị hủy',
+      (bookingCode) =>
+        `Rất tiếc, suất chiếu phim "${payload.movieTitle}" của đơn hàng ${bookingCode} đã bị hủy. Vui lòng liên hệ CSKH để được hỗ trợ.`,
+      null,
+    );
   }
 
   /**
-   * Đánh dấu 1 thông báo là đã đọc
+   * Lắng nghe sự kiện suất chiếu bị thay đổi giờ/phòng chiếu.
    */
-  async markAsRead(userId: number, notificationId: number): Promise<ApiResponse<null>> {
+  @OnEvent('showtime.changed')
+  async handleShowtimeChanged(payload: IShowtimeEventPayload): Promise<void> {
+    await this.notifyBookingsByShowtime(
+      payload.showtimeId,
+      'Thay đổi thông tin suất chiếu',
+      (bookingCode) =>
+        `Suất chiếu phim "${payload.movieTitle}" của đơn hàng ${bookingCode} vừa có sự thay đổi về giờ hoặc phòng chiếu. Vui lòng kiểm tra lại chi tiết vé.`,
+      '/booking-history',
+    );
+  }
+
+  /**
+   * Lắng nghe sự kiện tạo mã khuyến mãi mới và gửi thông báo theo lô cursor để tránh quá tải RAM.
+   */
+  @OnEvent('promotion.created')
+  async handlePromotionCreated(
+    promotion: IPromotionCreatedPayload,
+  ): Promise<void> {
+    try {
+      const discountText =
+        promotion.discountType === EDiscountType.PERCENTAGE
+          ? `${promotion.discountValue}%`
+          : `${promotion.discountValue.toLocaleString('vi-VN')} VNĐ`;
+
+      let lastProcessedUserId = 0;
+
+      // Duyệt người dùng theo từng lô 500 bản ghi bằng cursor ID thay vì tải toàn bảng users vào RAM
+      while (true) {
+        const usersBatch = await this.userRepository.find({
+          where: {
+            status: EUserStatus.ACTIVE,
+            id: MoreThan(lastProcessedUserId),
+          },
+          select: ['id'],
+          order: { id: 'ASC' },
+          take: PROMOTION_USER_BATCH_SIZE,
+        });
+
+        if (usersBatch.length === 0) {
+          break;
+        }
+
+        const now = new Date();
+        const notifications = usersBatch.map((user) =>
+          this.notificationRepository.create({
+            userId: user.id,
+            subject: 'Mã khuyến mãi mới',
+            content: `Mã giảm giá mới dành cho bạn: Nhập ${promotion.code} để được giảm ${discountText}. Nhanh tay đặt vé ngay!`,
+            type: ENotificationType.PROMOTION,
+            isSent: true,
+            sentAt: now,
+          }),
+        );
+
+        const savedBatch = await this.notificationRepository.save(
+          notifications,
+          { chunk: NOTIFICATION_INSERT_CHUNK },
+        );
+        savedBatch.forEach((item) => {
+          this.notificationGateway.emitNewNotification(item.userId, item);
+        });
+
+        lastProcessedUserId = usersBatch[usersBatch.length - 1].id;
+        if (usersBatch.length < PROMOTION_USER_BATCH_SIZE) {
+          break;
+        }
+      }
+    } catch (error) {
+      this.logger.error(
+        `Lỗi phát thông báo khuyến mãi ${promotion.code}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
+  }
+
+  /**
+   * Lấy danh sách thông báo có phân trang của chính người dùng đang đăng nhập.
+   */
+  async getUserNotifications(
+    userId: number,
+    query: PaginationQueryDto,
+  ): Promise<ApiResponse<Notification[]>> {
+    const { page, pageSize } = query;
+    const skip = (page - 1) * pageSize;
+
+    const [notifications, totalItems] =
+      await this.notificationRepository.findAndCount({
+        where: { userId },
+        order: { createdAt: 'DESC' },
+        skip,
+        take: pageSize,
+      });
+
+    const totalPages = Math.ceil(totalItems / pageSize);
+    return new ApiResponse(
+      true,
+      'Lấy danh sách thông báo thành công',
+      notifications,
+      { page, pageSize, totalItems, totalPages },
+    );
+  }
+
+  /**
+   * Đánh dấu 1 thông báo thuộc sở hữu người dùng là đã đọc (chống IDOR theo userId).
+   */
+  async markAsRead(
+    userId: number,
+    notificationId: number,
+  ): Promise<ApiResponse<null>> {
     const notification = await this.notificationRepository.findOne({
       where: { id: notificationId, userId },
     });
 
     if (!notification) {
-      throw new NotFoundException('Không tìm thấy thông báo');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'NOTIFICATION_NOT_FOUND',
+        'Không tìm thấy thông báo',
+      );
     }
 
     notification.isRead = true;
@@ -183,9 +226,6 @@ export class NotificationService {
     return new ApiResponse(true, 'Đã đánh dấu đọc', null);
   }
 
-  /**
-   * Đánh dấu tất cả thông báo của user là đã đọc
-   */
   async markAllAsRead(userId: number): Promise<ApiResponse<null>> {
     await this.notificationRepository.update(
       { userId, isRead: false },
@@ -195,14 +235,62 @@ export class NotificationService {
     return new ApiResponse(true, 'Đã đánh dấu đọc tất cả', null);
   }
 
-  /**
-   * Lấy số lượng thông báo chưa đọc
-   */
-  async getUnreadCount(userId: number): Promise<ApiResponse<{ count: number }>> {
+  async getUnreadCount(
+    userId: number,
+  ): Promise<ApiResponse<{ count: number }>> {
     const count = await this.notificationRepository.count({
       where: { userId, isRead: false },
     });
 
     return new ApiResponse(true, 'Lấy số lượng chưa đọc thành công', { count });
+  }
+
+  private async notifyBookingsByShowtime(
+    showtimeId: number,
+    subject: string,
+    buildContent: (bookingCode: string) => string,
+    link: string | null,
+  ): Promise<void> {
+    try {
+      const bookings = await this.bookingRepository.find({
+        where: [
+          { showtimeId, status: EBookingStatus.PAID },
+          { showtimeId, status: EBookingStatus.PENDING },
+        ],
+        select: ['userId', 'bookingCode'],
+      });
+
+      const now = new Date();
+      const notifications = bookings
+        .filter((booking) => booking.userId !== null)
+        .map((booking) =>
+          this.notificationRepository.create({
+            userId: booking.userId,
+            subject,
+            content: buildContent(booking.bookingCode),
+            type: ENotificationType.SYSTEM,
+            isSent: true,
+            sentAt: now,
+            link,
+          }),
+        );
+
+      if (notifications.length === 0) {
+        return;
+      }
+
+      const savedNotifications = await this.notificationRepository.save(
+        notifications,
+        { chunk: NOTIFICATION_INSERT_CHUNK },
+      );
+      savedNotifications.forEach((item) => {
+        this.notificationGateway.emitNewNotification(item.userId, item);
+      });
+    } catch (error) {
+      this.logger.error(
+        `Lỗi gửi thông báo suất chiếu #${showtimeId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
   }
 }

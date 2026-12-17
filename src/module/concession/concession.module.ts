@@ -1,15 +1,12 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ConcessionProduct } from './entities/concession-product.entity';
-import { ConcessionService } from './concession.service';
+import { BookingConcession } from '../booking/entities/booking-concession.entity';
 import { ConcessionController } from './concession.controller';
-import { AuthModule } from '../auth/auth.module';
+import { ConcessionService } from './concession.service';
+import { ConcessionProduct } from './entities/concession-product.entity';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([ConcessionProduct]),
-    AuthModule,
-  ],
+  imports: [TypeOrmModule.forFeature([ConcessionProduct, BookingConcession])],
   controllers: [ConcessionController],
   providers: [ConcessionService],
   exports: [ConcessionService],

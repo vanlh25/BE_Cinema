@@ -1,13 +1,33 @@
 import {
-  Controller, Get, Put, Param, Body, Query,
-  ParseIntPipe, UseGuards, HttpCode, HttpStatus, Request,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Put,
+  Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
-import { UsersService } from './users.service';
-import { UpdateProfileDto, UpdateUserStatusDto } from './dto/users.dto';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
+import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
+import {
+  GetUsersQueryDto,
+  SearchUsersQueryDto,
+  UpdateProfileDto,
+  UpdateUserStatusDto,
+} from './dto/users.dto';
 import { EUserRole } from './enums/user.enum';
+import {
+  ILoyaltyInfoResponse,
+  IUserPublicResponse,
+  UsersService,
+} from './users.service';
 
 @Controller('users')
 export class UsersController {
@@ -18,49 +38,58 @@ export class UsersController {
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async getAllUsers(
-    @Query('page') page: number = 1,
-    @Query('pageSize') pageSize: number = 10,
-  ) {
-    return this.usersService.getAllUsers(page, pageSize);
+    @Query() query: GetUsersQueryDto,
+  ): Promise<ApiResponse<IUserPublicResponse[]>> {
+    return this.usersService.getAllUsers(query);
   }
 
   @Get('search')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
-  async searchUser(@Query('keyword') keyword: string) {
-    return this.usersService.searchUser(keyword);
+  async searchUser(
+    @Query() query: SearchUsersQueryDto,
+  ): Promise<ApiResponse<IUserPublicResponse[]>> {
+    return this.usersService.searchUser(query.keyword);
   }
 
   @Get('profile')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async getProfile(@Request() req) {
+  async getProfile(
+    @Req() req: IAuthenticatedRequest,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
     return this.usersService.getProfile(req.user.id);
   }
 
   @Get('loyalty-info')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async getLoyaltyInfo(@Request() req) {
+  async getLoyaltyInfo(
+    @Req() req: IAuthenticatedRequest,
+  ): Promise<ApiResponse<ILoyaltyInfoResponse>> {
     return this.usersService.getLoyaltyInfo(req.user.id);
   }
 
   @Put('profile')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async updateProfile(@Request() req, @Body() dto: UpdateProfileDto) {
+  async updateProfile(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: UpdateProfileDto,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
     return this.usersService.updateProfile(req.user.id, dto);
   }
 
   @Put(':id/status')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async updateUserStatus(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateUserStatusDto,
-  ) {
-    return this.usersService.updateUserStatus(id, dto.status);
+    @Req() req: IAuthenticatedRequest,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    return this.usersService.updateUserStatus(id, dto.status, req.user.id);
   }
 }

@@ -1,18 +1,19 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Booking } from './entities/booking.entity';
-import { BookingConcession } from './entities/booking-concession.entity';
-import { SeatHold } from './entities/seat-hold.entity';
+import { AuthModule } from '../auth/auth.module';
 import { Seat } from '../cinema/entities/seat.entity';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { Showtime } from '../showtime/entities/showtime.entity';
-import { BookingService } from './booking.service';
-import { BookingController } from './booking.controller';
-import { SeatGateway } from './seat.gateway';
-import { AuthModule } from '../auth/auth.module';
+import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { Ticket } from '../ticket/entities/ticket.entity';
 import { User } from '../users/entities/user.entity';
+import { BookingController } from './booking.controller';
+import { BookingService } from './booking.service';
+import { BookingConcession } from './entities/booking-concession.entity';
+import { Booking } from './entities/booking.entity';
+import { SeatHold } from './entities/seat-hold.entity';
+import { SeatGateway } from './seat.gateway';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { User } from '../users/entities/user.entity';
       BookingConcession,
       SeatHold,
       Seat,
+      Ticket,
       TicketPrice,
       Showtime,
       ConcessionProduct,

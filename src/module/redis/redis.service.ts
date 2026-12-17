@@ -1,55 +1,174 @@
-import { Injectable, OnModuleDestroy, OnModuleInit, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import { ENV_VARS } from '../../constants/env.constants';
+
+export interface IHoldSeatsAtomicResult {
+  acquired: boolean;
+  conflictedSeatIds: number[];
+}
+
+const DEFAULT_SEAT_HOLD_TTL_SECONDS = 300;
+const SCAN_BATCH_COUNT = 100;
+
+// Lua script giữ nhiều ghế all-or-nothing: thành công nếu mọi ghế đang trống hoặc đã thuộc cùng owner
+const HOLD_SEATS_ATOMIC_LUA = `
+  local owner = ARGV[1]
+  local ttl = tonumber(ARGV[2])
+  local conflicts = {}
+  for i = 1, #KEYS do
+    local current = redis.call('GET', KEYS[i])
+    if current and current ~= owner then
+      table.insert(conflicts, i)
+    end
+  end
+  if #conflicts > 0 then
+    return conflicts
+  end
+  for i = 1, #KEYS do
+    redis.call('SET', KEYS[i], owner, 'EX', ttl)
+  end
+  return {}
+`;
+
+// Lua script nhả nhiều ghế có kiểm tra chủ sở hữu để không xóa nhầm lock của người khác
+const RELEASE_SEATS_BY_OWNER_LUA = `
+  local owner = ARGV[1]
+  local released = 0
+  for i = 1, #KEYS do
+    local current = redis.call('GET', KEYS[i])
+    if current == owner then
+      redis.call('DEL', KEYS[i])
+      released = released + 1
+    end
+  end
+  return released
+`;
+
+// Lua script gia hạn TTL chỉ cho các ghế hiện đang thuộc đúng chủ sở hữu
+const EXTEND_SEATS_TTL_BY_OWNER_LUA = `
+  local owner = ARGV[1]
+  local ttl = tonumber(ARGV[2])
+  local updated = 0
+  for i = 1, #KEYS do
+    local current = redis.call('GET', KEYS[i])
+    if current == owner then
+      redis.call('EXPIRE', KEYS[i], ttl)
+      updated = updated + 1
+    end
+  end
+  return updated
+`;
+
+// Lua script giải phóng distributed lock an toàn theo đúng token đã khóa
+const RELEASE_LOCK_LUA = `
+  if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+  end
+  return 0
+`;
+
+// Lua script tăng bộ đếm thử sai OTP và tự động gán TTL ở lần đầu tiên
+const INCREMENT_WITH_TTL_LUA = `
+  local count = redis.call('INCR', KEYS[1])
+  if count == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+  end
+  return count
+`;
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private client: Redis;
 
-  constructor(private readonly config: ConfigService) { }
+  constructor(private readonly config: ConfigService) {}
 
-  onModuleInit() {
+  onModuleInit(): void {
     const host = this.config.get<string>(ENV_VARS.REDIS_HOST, 'localhost');
+    const port = Number(this.config.get<string>(ENV_VARS.REDIS_PORT)) || 6379;
+    const db = Number(this.config.get<string>(ENV_VARS.REDIS_DB)) || 0;
+    const redisTlsEnv = this.config.get<string>(ENV_VARS.REDIS_TLS);
+
+    // Ưu tiên cờ REDIS_TLS tường minh; chỉ fallback tự bật TLS khi chạy host cloud ngoài local nếu chưa khai báo
+    const isTlsEnabled =
+      redisTlsEnv !== undefined
+        ? redisTlsEnv.toLowerCase() === 'true'
+        : host !== 'localhost' && host !== '127.0.0.1';
+
     this.client = new Redis({
-      host: host,
-      port: this.config.get<number>(ENV_VARS.REDIS_PORT, 6379),
+      host,
+      port,
       username: this.config.get<string>(ENV_VARS.REDIS_USER, 'default'),
       password: this.config.get<string>(ENV_VARS.REDIS_PASS),
-      db: this.config.get<number>(ENV_VARS.REDIS_DB, 0),
+      db,
       lazyConnect: true,
-      tls: host !== 'localhost' && host !== '127.0.0.1' ? {} : undefined,
+      tls: isTlsEnabled ? {} : undefined,
     });
 
-    this.client.on('connect', () =>
-      this.logger.log('Redis connected'),
-    );
-    this.client.on('error', (err) =>
-      this.logger.error('Redis error', err),
+    this.client.on('connect', () => this.logger.log('Redis connected'));
+    this.client.on('error', (err: Error) =>
+      this.logger.error(`Redis error: ${err.message}`, err.stack),
     );
   }
 
-  onModuleDestroy() {
-    this.client.quit();
+  async onModuleDestroy(): Promise<void> {
+    if (this.client) {
+      await this.client.quit();
+    }
   }
 
-  // ─── Key builder ────────────────────────────────────────────────────
+  // ─── Key builders ────────────────────────────────────────────────────
+
   private seatHoldKey(showtimeId: number, seatId: number): string {
     return `hold:showtime:${showtimeId}:seat:${seatId}`;
+  }
+
+  private accessBlacklistKey(jti: string): string {
+    return `auth:blacklist:${jti}`;
+  }
+
+  private refreshTokenKey(userId: number, jti: string): string {
+    return `auth:refresh:${userId}:${jti}`;
+  }
+
+  private userRefreshSetKey(userId: number): string {
+    return `auth:refresh_set:${userId}`;
+  }
+
+  private otpKey(purpose: string, normalizedEmail: string): string {
+    return `auth:otp:${purpose}:${normalizedEmail}`;
+  }
+
+  private otpAttemptsKey(purpose: string, normalizedEmail: string): string {
+    return `auth:otp_attempts:${purpose}:${normalizedEmail}`;
+  }
+
+  private otpCooldownKey(purpose: string, normalizedEmail: string): string {
+    return `auth:otp_cooldown:${purpose}:${normalizedEmail}`;
   }
 
   // ─── Seat Hold Operations ────────────────────────────────────────────
 
   /**
-   * Giữ ghế tạm thời bằng SET NX EX (atomic).
-   * @returns true nếu giữ thành công, false nếu ghế đang bị giữ bởi người khác
+   * Giữ 1 ghế đơn lẻ tạm thời bằng SET NX EX (atomic).
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatId ID ghế cần giữ
+   * @param userId ID người giữ (khách hàng hoặc nhân viên)
+   * @param ttlSeconds Thời gian giữ tối đa tính bằng giây
+   * @returns true nếu giữ thành công, false nếu ghế đã bị giữ
    */
   async holdSeat(
     showtimeId: number,
     seatId: number,
     userId: number,
-    ttlSeconds = 300,
+    ttlSeconds = DEFAULT_SEAT_HOLD_TTL_SECONDS,
   ): Promise<boolean> {
     const key = this.seatHoldKey(showtimeId, seatId);
     const result = await this.client.set(
@@ -63,8 +182,52 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Kiểm tra ghế có đang bị giữ không.
-   * @returns userId đang giữ ghế, hoặc null nếu ghế trống
+   * Giữ nhiều ghế cùng lúc theo cơ chế all-or-nothing bằng Lua script atomic.
+   * Cho phép chính chủ đang giữ ghế được gia hạn lại thời gian giữ mà không bị báo trùng.
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatIds Danh sách ID ghế cần giữ (đã lọc trùng)
+   * @param userId ID người giữ ghế
+   * @param ttlSeconds Thời gian giữ ghế tính bằng giây
+   * @returns Kết quả giữ ghế kèm danh sách seatId bị người khác giữ (nếu thất bại)
+   */
+  async holdSeatsAtomic(
+    showtimeId: number,
+    seatIds: number[],
+    userId: number,
+    ttlSeconds = DEFAULT_SEAT_HOLD_TTL_SECONDS,
+  ): Promise<IHoldSeatsAtomicResult> {
+    if (seatIds.length === 0) {
+      return { acquired: true, conflictedSeatIds: [] };
+    }
+
+    const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
+    // Thực thi Lua script trong 1 round-trip duy nhất để loại bỏ cửa sổ race condition giữa các ghế
+    const rawConflictIndexes = (await this.client.eval(
+      HOLD_SEATS_ATOMIC_LUA,
+      keys.length,
+      ...keys,
+      String(userId),
+      String(ttlSeconds),
+    )) as number[];
+
+    if (rawConflictIndexes.length > 0) {
+      // Lua đánh chỉ số mảng bắt đầu từ 1 nên trừ 1 để ánh xạ về seatId tương ứng
+      const conflictedSeatIds = rawConflictIndexes.map(
+        (luaIndex) => seatIds[luaIndex - 1],
+      );
+      return { acquired: false, conflictedSeatIds };
+    }
+
+    return { acquired: true, conflictedSeatIds: [] };
+  }
+
+  /**
+   * Kiểm tra người đang giữ một ghế cụ thể.
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatId ID ghế
+   * @returns ID người giữ ghế hoặc null nếu ghế trống
    */
   async getSeatHolder(
     showtimeId: number,
@@ -76,7 +239,34 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Giải phóng ghế sau khi thanh toán thành công hoặc hủy hold.
+   * Đọc chủ sở hữu của nhiều ghế trong 1 lệnh MGET duy nhất thay vì gọi GET lặp lại.
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatIds Danh sách ID ghế cần kiểm tra
+   * @returns Bản đồ ánh xạ seatId -> userId đang giữ (hoặc null nếu hết hạn/trống)
+   */
+  async getSeatHolders(
+    showtimeId: number,
+    seatIds: number[],
+  ): Promise<Map<number, number | null>> {
+    const holders = new Map<number, number | null>();
+    if (seatIds.length === 0) {
+      return holders;
+    }
+
+    const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
+    const values = await this.client.mget(...keys);
+
+    seatIds.forEach((seatId, index) => {
+      const rawValue = values[index];
+      holders.set(seatId, rawValue ? Number(rawValue) : null);
+    });
+
+    return holders;
+  }
+
+  /**
+   * Giải phóng 1 ghế trực tiếp (chỉ dùng khi hệ thống cần dọn không phụ thuộc owner).
    */
   async releaseSeat(showtimeId: number, seatId: number): Promise<void> {
     const key = this.seatHoldKey(showtimeId, seatId);
@@ -84,20 +274,76 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Giải phóng nhiều ghế cùng lúc (dùng khi hủy booking).
+   * Giải phóng nhiều ghế trực tiếp.
    */
-  async releaseSeats(
-    showtimeId: number,
-    seatIds: number[],
-  ): Promise<void> {
+  async releaseSeats(showtimeId: number, seatIds: number[]): Promise<void> {
     if (seatIds.length === 0) return;
     const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
     await this.client.del(...keys);
   }
 
   /**
-   * Lấy danh sách seatId đang bị giữ trong 1 suất chiếu.
-   * Dùng SCAN thay vì KEYS để an toàn với production.
+   * Giải phóng nhiều ghế chỉ khi đúng chủ sở hữu đang nắm giữ trên Redis.
+   * Ngăn chặn tình huống tiến trình chậm/cron xóa nhầm lock ghế của người đến sau.
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatIds Danh sách ghế cần giải phóng
+   * @param userId ID chủ sở hữu lock kỳ vọng
+   * @returns Số lượng ghế thực tế đã được xóa khỏi Redis
+   */
+  async releaseSeatsByOwner(
+    showtimeId: number,
+    seatIds: number[],
+    userId: number,
+  ): Promise<number> {
+    if (seatIds.length === 0) {
+      return 0;
+    }
+
+    const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
+    const releasedCount = (await this.client.eval(
+      RELEASE_SEATS_BY_OWNER_LUA,
+      keys.length,
+      ...keys,
+      String(userId),
+    )) as number;
+
+    return Number(releasedCount) || 0;
+  }
+
+  /**
+   * Gia hạn TTL cho các ghế thuộc đúng chủ sở hữu để đồng bộ với hạn thanh toán booking.
+   *
+   * @param showtimeId ID suất chiếu
+   * @param seatIds Danh sách ghế cần gia hạn
+   * @param userId ID chủ sở hữu lock
+   * @param ttlSeconds Thời hạn TTL mới tính bằng giây
+   * @returns Số lượng ghế đã gia hạn thành công
+   */
+  async extendSeatHoldTTL(
+    showtimeId: number,
+    seatIds: number[],
+    userId: number,
+    ttlSeconds = DEFAULT_SEAT_HOLD_TTL_SECONDS,
+  ): Promise<number> {
+    if (seatIds.length === 0) {
+      return 0;
+    }
+
+    const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
+    const updatedCount = (await this.client.eval(
+      EXTEND_SEATS_TTL_BY_OWNER_LUA,
+      keys.length,
+      ...keys,
+      String(userId),
+      String(ttlSeconds),
+    )) as number;
+
+    return Number(updatedCount) || 0;
+  }
+
+  /**
+   * Lấy danh sách seatId đang bị giữ trong 1 suất chiếu bằng SCAN an toàn.
    */
   async getHeldSeatIds(showtimeId: number): Promise<number[]> {
     const pattern = `hold:showtime:${showtimeId}:seat:*`;
@@ -110,7 +356,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         'MATCH',
         pattern,
         'COUNT',
-        100,
+        SCAN_BATCH_COUNT,
       );
       cursor = nextCursor;
       keys.push(...found);
@@ -120,15 +366,174 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Kiểm tra TTL còn lại của hold (giây).
-   * @returns -1 nếu không hết hạn, -2 nếu key không tồn tại, số dương là giây còn lại
+   * Kiểm tra TTL còn lại của khóa giữ ghế (giây).
    */
   async getSeatHoldTTL(showtimeId: number, seatId: number): Promise<number> {
     const key = this.seatHoldKey(showtimeId, seatId);
     return this.client.ttl(key);
   }
 
-  // ─── Generic Methods (dùng cho tính năng khác nếu cần) ───────────────
+  // ─── Auth Token Blacklist & Refresh Session Operations ───────────────
+
+  /**
+   * Đưa jti của Access Token vào blacklist trên Redis đúng bằng thời gian sống còn lại.
+   */
+  async blacklistAccessToken(jti: string, ttlSeconds: number): Promise<void> {
+    if (!jti || ttlSeconds <= 0) {
+      return;
+    }
+    await this.client.set(this.accessBlacklistKey(jti), '1', 'EX', ttlSeconds);
+  }
+
+  /**
+   * Kiểm tra Access Token (theo jti) đã bị thu hồi hay chưa.
+   */
+  async isAccessTokenBlacklisted(jti: string): Promise<boolean> {
+    if (!jti) {
+      return false;
+    }
+    const result = await this.client.exists(this.accessBlacklistKey(jti));
+    return result === 1;
+  }
+
+  /**
+   * Lưu mã phiên Refresh Token vào Redis kèm tập hợp quản lý theo userId để hỗ trợ thu hồi hàng loạt.
+   */
+  async saveRefreshToken(
+    userId: number,
+    jti: string,
+    ttlSeconds: number,
+  ): Promise<void> {
+    const tokenKey = this.refreshTokenKey(userId, jti);
+    const setKey = this.userRefreshSetKey(userId);
+    // Dùng pipeline thực thi gom để giảm độ trễ mạng tới Redis
+    const pipeline = this.client.pipeline();
+    pipeline.set(tokenKey, '1', 'EX', ttlSeconds);
+    pipeline.sadd(setKey, jti);
+    pipeline.expire(setKey, ttlSeconds);
+    await pipeline.exec();
+  }
+
+  /**
+   * Kiểm tra Refresh Token còn nằm trong danh sách phiên hợp lệ trên Redis hay không.
+   */
+  async hasRefreshToken(userId: number, jti: string): Promise<boolean> {
+    const exists = await this.client.exists(this.refreshTokenKey(userId, jti));
+    return exists === 1;
+  }
+
+  /**
+   * Thu hồi 1 Refresh Token cụ thể (dùng khi xoay vòng token hoặc logout 1 thiết bị).
+   */
+  async revokeRefreshToken(userId: number, jti: string): Promise<void> {
+    const pipeline = this.client.pipeline();
+    pipeline.del(this.refreshTokenKey(userId, jti));
+    pipeline.srem(this.userRefreshSetKey(userId), jti);
+    await pipeline.exec();
+  }
+
+  /**
+   * Thu hồi toàn bộ Refresh Token của 1 người dùng (khi đăng xuất, đổi mật khẩu, quên mật khẩu hoặc bị khóa).
+   */
+  async revokeAllUserRefreshTokens(userId: number): Promise<void> {
+    const setKey = this.userRefreshSetKey(userId);
+    const jtis = await this.client.smembers(setKey);
+    const keysToDelete = jtis.map((jti) => this.refreshTokenKey(userId, jti));
+    keysToDelete.push(setKey);
+    await this.client.del(...keysToDelete);
+  }
+
+  // ─── OTP Operations (Chống brute-force & spam gửi mã) ────────────────
+
+  async setOtp(
+    purpose: string,
+    normalizedEmail: string,
+    otpCode: string,
+    ttlSeconds: number,
+  ): Promise<void> {
+    const pipeline = this.client.pipeline();
+    pipeline.set(this.otpKey(purpose, normalizedEmail), otpCode, 'EX', ttlSeconds);
+    // Reset bộ đếm số lần nhập sai mỗi khi cấp mã OTP mới hợp lệ
+    pipeline.del(this.otpAttemptsKey(purpose, normalizedEmail));
+    await pipeline.exec();
+  }
+
+  async getOtp(
+    purpose: string,
+    normalizedEmail: string,
+  ): Promise<string | null> {
+    return this.client.get(this.otpKey(purpose, normalizedEmail));
+  }
+
+  async deleteOtp(purpose: string, normalizedEmail: string): Promise<void> {
+    await this.client.del(
+      this.otpKey(purpose, normalizedEmail),
+      this.otpAttemptsKey(purpose, normalizedEmail),
+    );
+  }
+
+  /**
+   * Tăng số lần nhập sai OTP nguyên tử để khóa mã khi vượt ngưỡng cho phép.
+   */
+  async incrementOtpAttempts(
+    purpose: string,
+    normalizedEmail: string,
+    ttlSeconds: number,
+  ): Promise<number> {
+    const attempts = (await this.client.eval(
+      INCREMENT_WITH_TTL_LUA,
+      1,
+      this.otpAttemptsKey(purpose, normalizedEmail),
+      String(ttlSeconds),
+    )) as number;
+    return Number(attempts) || 0;
+  }
+
+  async isOtpCooldownActive(
+    purpose: string,
+    normalizedEmail: string,
+  ): Promise<boolean> {
+    const exists = await this.client.exists(
+      this.otpCooldownKey(purpose, normalizedEmail),
+    );
+    return exists === 1;
+  }
+
+  async setOtpCooldown(
+    purpose: string,
+    normalizedEmail: string,
+    cooldownSeconds: number,
+  ): Promise<void> {
+    await this.client.set(
+      this.otpCooldownKey(purpose, normalizedEmail),
+      '1',
+      'EX',
+      cooldownSeconds,
+    );
+  }
+
+  // ─── Distributed Lock (Dùng cho Cron Jobs) ───────────────────────────
+
+  async acquireLock(
+    lockKey: string,
+    token: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const result = await this.client.set(
+      `lock:${lockKey}`,
+      token,
+      'EX',
+      ttlSeconds,
+      'NX',
+    );
+    return result === 'OK';
+  }
+
+  async releaseLock(lockKey: string, token: string): Promise<void> {
+    await this.client.eval(RELEASE_LOCK_LUA, 1, `lock:${lockKey}`, token);
+  }
+
+  // ─── Generic Cache Methods ───────────────────────────────────────────
 
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
     if (ttlSeconds) {

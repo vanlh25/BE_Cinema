@@ -1,39 +1,53 @@
 import {
-  Injectable,
   CanActivate,
   ExecutionContext,
-  ForbiddenException,
+  HttpStatus,
+  Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { EUserRole } from '../../../module/users/enums/user.enum';
+import { CustomException } from '../../exceptions/custom.exception';
+import { IOptionalAuthenticatedRequest } from '../jwt/jwt-payload.interface';
 import { ROLES_KEY } from './roles.decorator';
-import { EUserRole } from 'src/module/users/enums/user.enum';
 
+/**
+ * Guard kiểm tra phân quyền vai trò (RBAC) dựa trên metadata @Roles(...).
+ */
 @Injectable()
 export class RolesGuard implements CanActivate {
-  constructor(private reflector: Reflector) { }
+  constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
     const requiredRoles = this.reflector.getAllAndOverride<EUserRole[]>(
       ROLES_KEY,
-      [
-        context.getHandler(),
-        context.getClass(),
-      ],
+      [context.getHandler(), context.getClass()],
     );
 
-    if (!requiredRoles) return true;
-
-    const request = context.switchToHttp().getRequest();
-    const user = request.user;
-
-    if (!user) {
-      throw new ForbiddenException('User not authenticated');
+    if (!requiredRoles || requiredRoles.length === 0) {
+      return true;
     }
 
-    const hasRole = requiredRoles.includes(user.role);
+    const request = context
+      .switchToHttp()
+      .getRequest<IOptionalAuthenticatedRequest>();
+    const user = request.user;
 
-    if (!hasRole) {
-      throw new ForbiddenException('You do not have permission');
+    // Trả 401 khi route yêu cầu role nhưng request chưa qua xác thực
+    if (!user) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để tiếp tục',
+      );
+    }
+
+    // Trả 403 khi vai trò hiện tại không nằm trong danh sách cho phép
+    if (!requiredRoles.includes(user.role)) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'FORBIDDEN',
+        'Bạn không có quyền thực hiện thao tác này',
+      );
     }
 
     return true;

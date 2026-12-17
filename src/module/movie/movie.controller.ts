@@ -14,9 +14,9 @@ import {
 } from '@nestjs/common';
 import { MovieService } from './movie.service';
 import { CreateMovieRequestDto, UpdateMovieRequestDto } from './dto/movie.dto';
-import { JwtAuthGuard } from 'src/core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from 'src/core/security/roles/roles.guard';
-import { Roles } from 'src/core/security/roles/roles.decorator';
+import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
+import { Roles } from '../../core/security/roles/roles.decorator';
 import { EUserRole } from '../users/enums/user.enum';
 import { UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';

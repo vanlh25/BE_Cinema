@@ -1,41 +1,61 @@
-import { IsDateString, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
-import { EUserStatus } from '../enums/user.enum';
-import { Type } from 'class-transformer';
+import {
+  IsDateString,
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
+import { EUserGender, EUserRole, EUserStatus } from '../enums/user.enum';
 
-export class GetUsersQueryDto {
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  @Min(1)
-  page?: number = 1;
+const PHONE_REGEX = /^[0-9+\-\s]{8,15}$/;
 
-  @Type(() => Number)
-  @IsNumber()
+export class GetUsersQueryDto extends PaginationQueryDto {
   @IsOptional()
-  @Min(1)
-  pageSize?: number = 10;
+  @IsEnum(EUserRole, { message: 'Vai trò lọc không hợp lệ' })
+  role?: EUserRole;
+
+  @IsOptional()
+  @IsEnum(EUserStatus, { message: 'Trạng thái lọc không hợp lệ' })
+  status?: EUserStatus;
+
+  @IsOptional()
+  @IsString({ message: 'Từ khóa tìm kiếm phải là chuỗi ký tự' })
+  @MaxLength(100, { message: 'Từ khóa tìm kiếm tối đa 100 ký tự' })
+  keyword?: string;
+}
+
+export class SearchUsersQueryDto {
+  @IsOptional()
+  @IsString({ message: 'Từ khóa tìm kiếm phải là chuỗi ký tự' })
+  @MaxLength(100, { message: 'Từ khóa tìm kiếm tối đa 100 ký tự' })
+  keyword?: string;
 }
 
 export class UpdateUserStatusDto {
-  @IsEnum(EUserStatus)
+  @IsEnum(EUserStatus, { message: 'Trạng thái tài khoản không hợp lệ' })
   status: EUserStatus;
 }
 
 export class UpdateProfileDto {
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Họ tên phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập họ và tên' })
+  @MaxLength(120, { message: 'Họ và tên tối đa 120 ký tự' })
   @IsOptional()
   fullName?: string;
 
-  @IsString()
+  @IsString({ message: 'Số điện thoại phải là chuỗi ký tự' })
+  @Matches(PHONE_REGEX, { message: 'Số điện thoại không đúng định dạng' })
   @IsOptional()
   phone?: string | null;
 
-  @IsString()
+  @IsEnum(EUserGender, { message: 'Giới tính không hợp lệ' })
   @IsOptional()
-  gender?: string | null;
+  gender?: EUserGender | null;
 
-  @IsDateString()
+  @IsDateString({}, { message: 'Ngày sinh không đúng định dạng ngày' })
   @IsOptional()
   dateOfBirth?: string | null;
 }

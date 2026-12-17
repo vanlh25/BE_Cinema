@@ -13,14 +13,14 @@ export class User {
   fullName: string;
 
   @Column({ type: 'date', nullable: true })
-  dateOfBirth: Date;
+  dateOfBirth: Date | null;
 
-  @Column({ nullable: true })
-  gender: string;
+  @Column({ type: 'varchar', nullable: true })
+  gender: string | null;
 
   @Index()
-  @Column({ nullable: true })
-  phone: string;
+  @Column({ type: 'varchar', nullable: true })
+  phone: string | null;
 
   @Column({ unique: true })
   email: string;
@@ -39,10 +39,12 @@ export class User {
   @Column({ default: 0 })
   loyaltyPoints: number;
 
+  @Index()
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @Column({ default: 0 })
+  // Ẩn tokenVersion khỏi kết quả query mặc định để không làm lộ dữ liệu phiên nội bộ
+  @Column({ default: 0, select: false })
   tokenVersion: number;
 
   @OneToMany(() => Booking, (booking) => booking.user)

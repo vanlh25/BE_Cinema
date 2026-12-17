@@ -31,10 +31,11 @@ import { StatisticsModule } from './module/statistics/statistics.module';
   imports: [
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
+    // Giới hạn tốc độ mặc định phù hợp Web SPA (60 req/phút); các API nhạy cảm gắn @Throttle riêng chặt hơn
     ThrottlerModule.forRoot([
       {
-        ttl: 2000,
-        limit: 5,
+        ttl: 60000,
+        limit: 60,
       },
     ]),
 

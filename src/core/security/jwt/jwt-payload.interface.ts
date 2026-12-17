@@ -1,0 +1,32 @@
+import { Request } from 'express';
+import { EUserRole, EUserStatus } from '../../../module/users/enums/user.enum';
+
+export type JwtTokenType = 'access' | 'refresh';
+
+export interface IJwtPayload {
+  userId: number;
+  version: number;
+  jti: string;
+  tokenType: JwtTokenType;
+  iat?: number;
+  exp?: number;
+}
+
+export interface IAuthenticatedUser {
+  id: number;
+  email: string;
+  fullName: string;
+  role: EUserRole;
+  status: EUserStatus;
+  loyaltyPoints: number;
+  jti?: string;
+  tokenExp?: number;
+}
+
+export interface IAuthenticatedRequest extends Request {
+  user: IAuthenticatedUser;
+}
+
+export interface IOptionalAuthenticatedRequest extends Request {
+  user?: IAuthenticatedUser;
+}

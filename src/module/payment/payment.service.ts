@@ -586,7 +586,7 @@ export class PaymentService {
       if (pointsEarned > 0 && booking.userId) {
         await this.userRepository.update(
           { id: booking.userId },
-          { loyaltyPoints: () => `loyaltyPoints + ${pointsEarned}` },
+          { loyaltyPoints: () => `"loyaltyPoints" + ${pointsEarned}` },
         );
         this.logger.log(`Loyalty: +${pointsEarned} điểm cho userId=${booking.userId} (booking ${booking.bookingCode})`);
       }
@@ -608,6 +608,7 @@ export class PaymentService {
           const attachments: any[] = [];
 
           for (const ticket of tickets) {
+            if (!ticket.qrCode) continue;
             const cid = `qr-${ticket.id}@cineplex`;
             const qrBuffer = await QRCode.toBuffer(ticket.qrCode, {
               width: 200,
@@ -699,7 +700,7 @@ export class PaymentService {
     if (booking.pointsUsed > 0 && booking.userId) {
       await this.userRepository.update(
         { id: booking.userId },
-        { loyaltyPoints: () => `loyaltyPoints + ${booking.pointsUsed}` },
+        { loyaltyPoints: () => `"loyaltyPoints" + ${booking.pointsUsed}` },
       );
       this.logger.log(`Loyalty refund: +${booking.pointsUsed} điểm cho userId=${booking.userId} (booking ${booking.bookingCode} failed)`);
     }
@@ -766,7 +767,7 @@ export class PaymentService {
         if (booking.pointsUsed > 0 && booking.userId) {
           await this.userRepository.update(
             { id: booking.userId },
-            { loyaltyPoints: () => `loyaltyPoints + ${booking.pointsUsed}` },
+            { loyaltyPoints: () => `"loyaltyPoints" + ${booking.pointsUsed}` },
           );
           this.logger.log(`Loyalty refund: +${booking.pointsUsed} điểm cho userId=${booking.userId} (booking ${booking.bookingCode} expired)`);
         }

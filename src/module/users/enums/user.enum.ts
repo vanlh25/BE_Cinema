@@ -8,3 +8,9 @@ export enum EUserStatus {
   ACTIVE = 'ACTIVE',
   BLOCKED = 'BLOCKED',
 }
+
+export enum EUserGender {
+  MALE = 'MALE',
+  FEMALE = 'FEMALE',
+  OTHER = 'OTHER',
+}

@@ -1,35 +1,88 @@
-import { Injectable, HttpStatus, Optional } from '@nestjs/common';
-import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, In, DataSource } from 'typeorm';
-import { Booking } from './entities/booking.entity';
-import { BookingConcession } from './entities/booking-concession.entity';
-import { SeatHold } from './entities/seat-hold.entity';
-import { HoldSeatsDto, CreateBookingDto } from './dto/booking.dto';
+import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { randomBytes } from 'crypto';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import { RedisService } from '../redis/redis.service';
-import { EBookingStatus, EBookingSource, ESeatHoldStatus } from './enums/booking.enum';
+import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Seat } from '../cinema/entities/seat.entity';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { ENotificationType } from '../notification/enums/notification.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
+import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
-import { SeatGateway } from './seat.gateway';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { ENotificationType } from '../notification/enums/notification.enum';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { Ticket } from '../ticket/entities/ticket.entity';
+import { EDayType, ETicketStatus } from '../ticket/enums/ticket.enum';
 import { User } from '../users/entities/user.entity';
+import { EUserRole } from '../users/enums/user.enum';
+import {
+  ConcessionItemDto,
+  CreateBookingDto,
+  HoldSeatsDto,
+  ReleaseSeatsDto,
+} from './dto/booking.dto';
+import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
+import { BookingConcession } from './entities/booking-concession.entity';
+import { Booking } from './entities/booking.entity';
+import { SeatHold } from './entities/seat-hold.entity';
+import {
+  EBookingSource,
+  EBookingStatus,
+  ESeatHoldStatus,
+} from './enums/booking.enum';
+import { SeatGateway } from './seat.gateway';
 
-// ─── Constants ────────────────────────────────────────────────────────────────
-/** Tỷ lệ tích điểm: 10% tổng tiền đơn hàng. 100.000đ → 10.000 điểm. */
-const LOYALTY_EARN_RATE = 0.10;
-/** Giá trị mỗi điểm theo VNĐ khi tiêu. 1 điểm = 1 VNĐ. */
+export interface IHoldSeatsResponse {
+  showtimeId: number;
+  seatIds: number[];
+  expiredAt: Date;
+}
+
+export interface IShowtimeSeatsResponse {
+  heldSeatIds: number[];
+  bookedSeatIds: number[];
+  allUnavailableSeatIds: number[];
+}
+
+export interface IUpdateConcessionsResponse {
+  ticketTotal: number;
+  concessionTotal: number;
+  promotionDiscount: number;
+  pointsDiscountAmount: number;
+  comboRedeemAmount: number;
+  totalDiscountAmount: number;
+  pointsUsed: number;
+  totalAmount: number;
+  estimatedPointsEarned: number;
+  loyaltyPoints: number;
+}
+
+interface IComputedConcessionItem {
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
+const SEAT_HOLD_TTL_SECONDS = 300;
+const SEAT_HOLD_DURATION_MS = SEAT_HOLD_TTL_SECONDS * 1000;
+const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
-/** Giới hạn giảm giá tối đa bằng điểm: 20% tổng đơn. */
-const LOYALTY_MAX_DISCOUNT_RATE = 0.20;
+const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const VIETNAM_OFFSET = '+07:00';
 
 @Injectable()
 export class BookingService {
+  private readonly logger = new Logger(BookingService.name);
+
   constructor(
     @InjectRepository(Booking)
     private readonly bookingRepository: Repository<Booking>,
@@ -39,6 +92,8 @@ export class BookingService {
     private readonly seatHoldRepository: Repository<SeatHold>,
     @InjectRepository(Seat)
     private readonly seatRepository: Repository<Seat>,
+    @InjectRepository(Ticket)
+    private readonly ticketRepository: Repository<Ticket>,
     @InjectRepository(TicketPrice)
     private readonly ticketPriceRepository: Repository<TicketPrice>,
     @InjectRepository(Showtime)
@@ -54,311 +109,380 @@ export class BookingService {
     private readonly redisService: RedisService,
     @Optional() private readonly seatGateway: SeatGateway,
     private readonly eventEmitter: EventEmitter2,
-  ) { }
+  ) {}
 
-  // ─── SEAT HOLD ────────────────────────────────────────────────────────
+  // ─── SEAT HOLD & RELEASE ──────────────────────────────────────────────
 
-  async holdSeats(userId: number, dto: HoldSeatsDto): Promise<ApiResponse<any>> {
-    // Kiểm tra showtime còn có thể đặt vé không
-    const showtime = await this.showtimeRepository.findOne({ where: { id: dto.showtimeId } });
-    if (!showtime) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'SHOWTIME_NOT_FOUND', 'Không tìm thấy suất chiếu');
-    }
-    if (showtime.status === 'COMPLETED' || showtime.status === 'CANCELLED') {
+  /**
+   * Giữ ghế tạm thời trong 5 phút bằng Lua script atomic trên Redis kết hợp kiểm tra ghế đã bán ở PostgreSQL.
+   *
+   * @param userId ID người thực hiện giữ ghế (khách hàng hoặc nhân viên quầy)
+   * @param dto Thông tin suất chiếu và danh sách ghế cần giữ
+   * @returns Danh sách ghế đã giữ kèm mốc thời gian hết hạn
+   * @throws CustomException (400/404/409) Khi suất chiếu không khả dụng, ghế sai phòng/bảo trì hoặc ghế đã bị giữ/bán
+   */
+  async holdSeats(
+    userId: number,
+    dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
+    const uniqueSeatIds = [...new Set(dto.seatIds)];
+
+    // Bước 1: Kiểm tra suất chiếu tồn tại, còn mở bán và chưa tới giờ chiếu
+    const showtime = await this.validateBookableShowtime(dto.showtimeId);
+
+    // Bước 2: Xác minh toàn bộ ghế tồn tại trong đúng phòng chiếu và không đang bảo trì
+    await this.validateSeatsInRoom(uniqueSeatIds, showtime.roomId);
+
+    // Bước 3: Chặn giữ lại các ghế đã có SeatHold(CONFIRMED) hoặc đã xuất Ticket(ACTIVE) trong DB
+    const [confirmedHolds, activeTickets] = await Promise.all([
+      this.seatHoldRepository.find({
+        where: {
+          showtimeId: dto.showtimeId,
+          seatId: In(uniqueSeatIds),
+          status: ESeatHoldStatus.CONFIRMED,
+        },
+        select: ['seatId'],
+      }),
+      this.ticketRepository.find({
+        where: {
+          showtimeId: dto.showtimeId,
+          seatId: In(uniqueSeatIds),
+          status: ETicketStatus.ACTIVE,
+        },
+        select: ['seatId'],
+      }),
+    ]);
+
+    const soldSeatIds = [
+      ...new Set([
+        ...confirmedHolds.map((h) => h.seatId),
+        ...activeTickets.map((t) => t.seatId),
+      ]),
+    ];
+    if (soldSeatIds.length > 0) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
-        'SHOWTIME_NOT_BOOKABLE',
-        'Suất chiếu này đã kết thúc hoặc bị huỷ, không thể đặt vé',
+        HttpStatus.CONFLICT,
+        'SEAT_ALREADY_BOOKED',
+        `Ghế ${soldSeatIds.join(', ')} đã được đặt trước đó`,
       );
     }
 
-    const failedSeats: number[] = [];
-    const successSeats: number[] = [];
+    // Bước 4: Khóa all-or-nothing toàn bộ ghế trên Redis bằng Lua script atomic
+    const lockResult = await this.redisService.holdSeatsAtomic(
+      dto.showtimeId,
+      uniqueSeatIds,
+      userId,
+      SEAT_HOLD_TTL_SECONDS,
+    );
 
-    for (const seatId of dto.seatIds) {
-      const success = await this.redisService.holdSeat(dto.showtimeId, seatId, userId, 300);
-      if (!success) {
-        failedSeats.push(seatId);
-      } else {
-        successSeats.push(seatId);
-      }
-    }
-
-    if (failedSeats.length > 0) {
-      await this.redisService.releaseSeats(dto.showtimeId, successSeats);
+    if (!lockResult.acquired) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
+        HttpStatus.CONFLICT,
         'SEAT_ALREADY_HELD',
-        `Ghế ${failedSeats.join(', ')} đã bị giữ bởi người khác`,
+        `Ghế ${lockResult.conflictedSeatIds.join(', ')} đang được giữ bởi người khác`,
       );
     }
 
     const now = new Date();
-    const expiredAt = new Date(now.getTime() + 5 * 60 * 1000);
+    const expiredAt = new Date(now.getTime() + SEAT_HOLD_DURATION_MS);
 
-    for (const seatId of dto.seatIds) {
-      await this.seatHoldRepository.delete({
-        showtimeId: dto.showtimeId,
-        seatId,
+    // Bước 5: Lưu bản ghi SeatHold(HOLDING) trong transaction — tuyệt đối không xóa các SeatHold(CONFIRMED)
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        // Chỉ dọn bản ghi HOLDING/RELEASED cũ của các ghế này trước khi chèn bản ghi HOLDING mới
+        await manager.delete(SeatHold, {
+          showtimeId: dto.showtimeId,
+          seatId: In(uniqueSeatIds),
+          status: In([ESeatHoldStatus.HOLDING, ESeatHoldStatus.RELEASED]),
+        });
+
+        const newHolds = uniqueSeatIds.map((seatId) =>
+          manager.create(SeatHold, {
+            showtimeId: dto.showtimeId,
+            seatId,
+            userId,
+            heldAt: now,
+            expiredAt,
+            status: ESeatHoldStatus.HOLDING,
+          }),
+        );
+        await manager.save(SeatHold, newHolds);
       });
-
-      const seatHold = this.seatHoldRepository.create({
-        showtimeId: dto.showtimeId,
-        seatId,
+    } catch (error) {
+      // Nếu ghi PostgreSQL thất bại (ví dụ race condition đụng Unique ghế CONFIRMED), nhả lại lock Redis ngay
+      await this.redisService.releaseSeatsByOwner(
+        dto.showtimeId,
+        uniqueSeatIds,
         userId,
-        heldAt: now,
-        expiredAt,
-        status: ESeatHoldStatus.HOLDING,
-      });
-      await this.seatHoldRepository.save(seatHold);
+      );
+      this.logger.error(
+        `Không thể lưu SeatHold cho suất chiếu #${dto.showtimeId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_UNAVAILABLE',
+        'Một số ghế vừa được đặt bởi người khác, vui lòng chọn lại',
+      );
     }
 
-    // Emit seat-update realtime cho tất cả client đang xem suất chiếu này
     await this.broadcastSeatUpdate(dto.showtimeId);
 
     return new ApiResponse(true, 'Giữ ghế thành công (5 phút)', {
       showtimeId: dto.showtimeId,
-      seatIds: dto.seatIds,
+      seatIds: uniqueSeatIds,
       expiredAt,
     });
   }
 
-  // ─── CREATE BOOKING ───────────────────────────────────────────────────
+  /**
+   * Chủ động nhả các ghế đang HOLDING thuộc chính người dùng khi bỏ chọn hoặc thoát màn hình.
+   */
+  async releaseSeats(
+    userId: number,
+    dto: ReleaseSeatsDto,
+  ): Promise<ApiResponse<null>> {
+    const uniqueSeatIds = [...new Set(dto.seatIds)];
 
-  async createBooking(userId: number | null, dto: CreateBookingDto | any, staffId?: number): Promise<ApiResponse<Booking>> {
-    const holderId = staffId || userId;
-    // Verify tất cả ghế đang được hold bởi user này
-    for (const seatId of dto.seatIds) {
-      const holder = await this.redisService.getSeatHolder(dto.showtimeId, seatId);
-      if (holder !== holderId) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'SEAT_NOT_HELD',
-          `Ghế ${seatId} chưa được giữ hoặc đã hết hạn`,
-        );
-      }
-    }
-
-    // Lấy thông tin ghế
-    const seats = await this.seatRepository.find({
-      where: { id: In(dto.seatIds) },
-      relations: ['room'],
+    // Chỉ xóa bản ghi HOLDING thuộc chính userId, tuyệt đối không động tới ghế đã CONFIRMED hoặc của người khác
+    await this.seatHoldRepository.delete({
+      showtimeId: dto.showtimeId,
+      seatId: In(uniqueSeatIds),
+      userId,
+      status: ESeatHoldStatus.HOLDING,
     });
 
-    // Xác định dayType
-    const showtime = await this.showtimeRepository.findOne({ where: { id: dto.showtimeId } });
-    if (!showtime) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'SHOWTIME_NOT_FOUND', 'Không tìm thấy suất chiếu');
-    }
-    if (showtime.status === 'COMPLETED' || showtime.status === 'CANCELLED') {
+    await this.redisService.releaseSeatsByOwner(
+      dto.showtimeId,
+      uniqueSeatIds,
+      userId,
+    );
+
+    await this.broadcastSeatUpdate(dto.showtimeId);
+    return new ApiResponse(true, 'Đã giải phóng ghế đang giữ', null);
+  }
+
+  // ─── CREATE BOOKING ───────────────────────────────────────────────────
+
+  /**
+   * Tạo đơn đặt vé mới sau khi xác minh khóa ghế trên Redis bằng 1 lệnh MGET
+   * và thực thi toàn bộ trừ tồn kho, tăng lượt voucher, trừ điểm tích lũy, chốt ghế trong 1 PostgreSQL Transaction.
+   *
+   * @param userId ID khách hàng (null nếu khách vãng lai mua tại quầy)
+   * @param dto Thông tin ghế, bắp nước, mã giảm giá và điểm tích lũy
+   * @param staffId ID nhân viên bán tại quầy (nếu có)
+   * @returns Đơn đặt vé mới ở trạng thái PENDING kèm hạn thanh toán 5 phút
+   */
+  async createBooking(
+    userId: number | null,
+    dto: CreateBookingDto,
+    staffId?: number,
+  ): Promise<ApiResponse<Booking>> {
+    const holderId = staffId ?? userId;
+    if (!holderId) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
-        'SHOWTIME_NOT_BOOKABLE',
-        'Suất chiếu này đã kết thúc hoặc bị huỷ, không thể đặt vé',
+        HttpStatus.UNAUTHORIZED,
+        'UNAUTHORIZED',
+        'Không xác định được người giữ ghế',
       );
     }
 
-    const now = new Date();
-    const dayOfWeek = new Date(showtime.publicStartTime).getDay();
-    const dayType = (dayOfWeek === 0 || dayOfWeek === 6) ? 'WEEKEND' : 'WEEKDAY';
+    const uniqueSeatIds = [...new Set(dto.seatIds)];
 
-    // Tính tổng tiền vé
-    let ticketTotal = 0;
-    for (const seat of seats) {
-      const ticketPrice = await this.ticketPriceRepository.findOne({
-        where: {
-          roomType: seat.room?.roomType,
-          dayType: dayType as any,
-        },
+    // Bước 1: Kiểm tra chủ sở hữu toàn bộ ghế trong 1 round-trip MGET tới Redis
+    const seatHolders = await this.redisService.getSeatHolders(
+      dto.showtimeId,
+      uniqueSeatIds,
+    );
+    const invalidSeatIds = uniqueSeatIds.filter(
+      (seatId) => seatHolders.get(seatId) !== holderId,
+    );
+    if (invalidSeatIds.length > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_NOT_HELD',
+        `Ghế ${invalidSeatIds.join(', ')} chưa được giữ hoặc đã hết thời gian giữ`,
+      );
+    }
+
+    // Bước 2: Kiểm tra suất chiếu còn mở bán và tất cả ghế thuộc đúng phòng chiếu
+    const showtime = await this.validateBookableShowtime(dto.showtimeId);
+    const seats = await this.validateSeatsInRoom(
+      uniqueSeatIds,
+      showtime.roomId,
+    );
+
+    // Bước 3: Tính tiền vé từ DB theo múi giờ Việt Nam (1 truy vấn batch, không N+1)
+    const dayType = this.getVietnamDayType(showtime.publicStartTime);
+    const ticketTotal = await this.calculateTicketTotal(seats, dayType);
+
+    // Bước 4: Nạp giá bắp nước và kiểm tra tài khoản sử dụng điểm
+    const { concessionItems } = await this.prepareConcessionItems(
+      dto.concessions ?? [],
+    );
+
+    if (
+      !userId &&
+      (dto.redeemConcessionId || (dto.pointsToUse && dto.pointsToUse > 0))
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'USER_REQUIRED',
+        'Phải cung cấp tài khoản khách hàng để sử dụng điểm tích lũy',
+      );
+    }
+
+    let redeemProduct: ConcessionProduct | null = null;
+    if (userId && dto.redeemConcessionId) {
+      redeemProduct = await this.concessionProductRepository.findOne({
+        where: { id: dto.redeemConcessionId, isActive: true },
       });
-      if (!ticketPrice) {
+      if (!redeemProduct) {
         throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'TICKET_PRICE_NOT_FOUND',
-          'Chua cau hinh gia ve cho loai phong va ngay nay',
+          HttpStatus.NOT_FOUND,
+          'PRODUCT_NOT_FOUND',
+          'Sản phẩm combo đổi điểm không tồn tại hoặc đã ngừng kinh doanh',
         );
       }
-      ticketTotal += ticketPrice.price;
-    }
 
-    // Tính tổng tiền bắp nước
-    let concessionTotal = 0;
-    const concessionItems: { productId: number; quantity: number; unitPrice: number; subtotal: number }[] = [];
-
-    if (dto.concessions && dto.concessions.length > 0) {
-      for (const item of dto.concessions) {
-        const product = await this.concessionProductRepository.findOne({
-          where: { id: item.productId },
-        });
-        if (!product) {
-          throw new CustomException(HttpStatus.BAD_REQUEST, 'PRODUCT_NOT_FOUND', `Sản phẩm #${item.productId} không tồn tại`);
-        }
-        const subtotal = product.price * item.quantity;
-        concessionTotal += subtotal;
+      // Gộp combo đổi điểm vào danh sách bắp nước nếu khách chưa thêm sẵn sản phẩm đó
+      const existingCombo = concessionItems.find(
+        (item) => item.productId === redeemProduct!.id,
+      );
+      if (!existingCombo) {
         concessionItems.push({
-          productId: item.productId,
-          quantity: item.quantity,
-          unitPrice: product.price,
-          subtotal,
-        });
-      }
-    }
-
-    // Tính discount nếu có promotion
-    const validatedConcessionData = await this.buildConcessionItems(dto.concessions);
-    concessionItems.length = 0;
-    concessionItems.push(...validatedConcessionData.concessionItems);
-    concessionTotal = validatedConcessionData.concessionTotal;
-
-    let discountAmount = 0;
-    let promotionId: number | undefined = undefined;
-
-    if (dto.promotionCode) {
-      const promotion = await this.promotionRepository.findOne({
-        where: { code: dto.promotionCode },
-      });
-
-      if (promotion && promotion.isActive) {
-        const startDate = new Date(promotion.startDate);
-        const endDate = new Date(promotion.endDate);
-        const isValid = now >= startDate && now <= endDate;
-        const hasUsage = !promotion.maxUsage || promotion.usedCount < promotion.maxUsage;
-
-        if (isValid && hasUsage) {
-          promotionId = promotion.id;
-          if (promotion.discountType === EDiscountType.PERCENTAGE) {
-            discountAmount = Math.floor((ticketTotal + concessionTotal) * promotion.discountValue / 100);
-          } else {
-            discountAmount = promotion.discountValue;
-          }
-
-          // Cập nhật usedCount
-          promotion.usedCount += 1;
-          await this.promotionRepository.save(promotion);
-        }
-      }
-    }
-
-    // ─── LOYALTY POINTS LOGIC ──────────────────────────────────────────────
-    let pointsUsed = 0;
-    let pointsDiscountAmount = 0;
-    let redeemConcessionProduct: ConcessionProduct | null = null;
-
-    const user = userId ? await this.userRepository.findOne({ where: { id: userId } }) : null;
-    if (userId && !user) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'USER_NOT_FOUND', 'Không tìm thấy người dùng');
-    }
-
-    if (!user && (dto.redeemConcessionId || (dto.pointsToUse && dto.pointsToUse > 0))) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'USER_REQUIRED', 'Phải cung cấp tài khoản khách hàng để sử dụng điểm tích lũy');
-    }
-
-    // Trường hợp 1: Dùng điểm để đổi 1 combo cụ thể (redeemConcessionId)
-    if (user && dto.redeemConcessionId) {
-      redeemConcessionProduct = await this.concessionProductRepository.findOne({
-        where: { id: dto.redeemConcessionId },
-      });
-      if (!redeemConcessionProduct) {
-        throw new CustomException(HttpStatus.NOT_FOUND, 'PRODUCT_NOT_FOUND', 'Sản phẩm combo không tồn tại');
-      }
-      const pointsRequired = redeemConcessionProduct.price;
-      if (user.loyaltyPoints < pointsRequired) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'INSUFFICIENT_POINTS',
-          `Không đủ điểm để đổi "${redeemConcessionProduct.name}". Cần ${pointsRequired.toLocaleString()} điểm, bạn có ${user.loyaltyPoints.toLocaleString()} điểm.`,
-        );
-      }
-      pointsUsed = pointsRequired;
-      // Thêm combo vào concession list nếu chưa có
-      const alreadyInList = concessionItems.some(c => c.productId === dto.redeemConcessionId);
-      if (!alreadyInList) {
-        concessionItems.push({
-          productId: redeemConcessionProduct.id,
+          productId: redeemProduct.id,
+          productName: redeemProduct.name,
           quantity: 1,
-          unitPrice: redeemConcessionProduct.price,
-          subtotal: redeemConcessionProduct.price,
+          unitPrice: redeemProduct.price,
+          subtotal: redeemProduct.price,
         });
-        concessionTotal += redeemConcessionProduct.price;
-      }
-      // Điểm giảm đúng bằng giá combo (trả combo free)
-      pointsDiscountAmount = redeemConcessionProduct.price;
-    }
-    // Trường hợp 2: Dùng điểm để giảm giá trực tiếp tổng đơn
-    else if (user && dto.pointsToUse && dto.pointsToUse > 0) {
-      if (user.loyaltyPoints < dto.pointsToUse) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'INSUFFICIENT_POINTS',
-          `Không đủ điểm. Bạn có ${user.loyaltyPoints.toLocaleString()} điểm, yêu cầu ${dto.pointsToUse.toLocaleString()} điểm.`,
-        );
-      }
-      const subTotal = ticketTotal + concessionTotal;
-      const maxPointDiscount = Math.floor(subTotal * LOYALTY_MAX_DISCOUNT_RATE);
-      const requestedDiscount = Math.floor(dto.pointsToUse * LOYALTY_POINT_VALUE);
-      pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
-      pointsUsed = Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE);
-
-      if (pointsUsed > user.loyaltyPoints) {
-        pointsUsed = user.loyaltyPoints;
-        pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
       }
     }
 
-    // Trừ điểm ngay lúc tạo Booking (PENDING) để tránh double-spending
-    if (userId && pointsUsed > 0) {
-      await this.userRepository.update({ id: userId }, {
-        loyaltyPoints: () => `loyaltyPoints - ${pointsUsed}`,
-      });
-    }
+    const concessionTotal = concessionItems.reduce(
+      (sum, item) => sum + item.subtotal,
+      0,
+    );
 
-    const totalAmount = ticketTotal + concessionTotal - discountAmount - pointsDiscountAmount;
+    const now = new Date();
+    const expiredAt = new Date(now.getTime() + SEAT_HOLD_DURATION_MS);
     const bookingCode = this.generateBookingCode();
-    // Đồng bộ timeout 5 phút với Redis seat hold TTL
-    const expiredAt = new Date(now.getTime() + 5 * 60 * 1000);
+    // Ép cứng nguồn đơn theo vai trò gọi API để chống giả mạo source=OFFLINE từ khách hàng
+    const bookingSource = staffId
+      ? EBookingSource.OFFLINE
+      : EBookingSource.ONLINE;
 
-    // Toàn bộ tạo booking, seat holds, concessions trong 1 transaction
+    let savedBookingId = 0;
+    let finalTotalAmount = 0;
+    let finalPointsUsed = 0;
+
+    // Bước 5: Thực thi toàn bộ kiểm tra & cập nhật (promotion, tồn kho, điểm, booking, ghế) trong 1 PostgreSQL Transaction
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    let savedBooking: Booking;
-
     try {
-      const booking = queryRunner.manager.create(Booking, {
-        userId: userId || undefined,
-        staffId: staffId || undefined,
+      // 5a. Áp mã khuyến mãi nếu khách nhập (kiểm tra ngày VN, ràng buộc phim và tăng usedCount atomic)
+      let promotionDiscount = 0;
+      let promotionId: number | undefined;
+
+      if (dto.promotionCode && dto.promotionCode.trim().length > 0) {
+        const promoResult = await this.applyPromotionInTransaction(
+          queryRunner.manager,
+          dto.promotionCode.trim(),
+          showtime.movieId,
+          ticketTotal + concessionTotal,
+          now,
+        );
+        promotionId = promoResult.promotionId;
+        promotionDiscount = promoResult.discountAmount;
+      }
+
+      // 5b. Trừ tồn kho bắp nước atomic theo thứ tự productId tăng dần để chống deadlock và overselling
+      await this.deductConcessionStocksInTransaction(
+        queryRunner.manager,
+        concessionItems,
+      );
+
+      // 5c. Khóa dòng User và trừ điểm tích lũy atomic (có quote ngoặc kép "loyaltyPoints" chuẩn PostgreSQL)
+      let pointsDiscountAmount = 0;
+      if (userId && (redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))) {
+        const loyaltyResult = await this.deductLoyaltyPointsInTransaction(
+          queryRunner.manager,
+          userId,
+          ticketTotal + concessionTotal,
+          redeemProduct,
+          dto.pointsToUse ?? 0,
+        );
+        finalPointsUsed = loyaltyResult.pointsUsed;
+        pointsDiscountAmount = loyaltyResult.pointsDiscountAmount;
+      } else if (userId) {
+        const existingUser = await queryRunner.manager.findOne(User, {
+          where: { id: userId },
+          select: ['id'],
+        });
+        if (!existingUser) {
+          throw new CustomException(
+            HttpStatus.NOT_FOUND,
+            'USER_NOT_FOUND',
+            'Không tìm thấy tài khoản khách hàng',
+          );
+        }
+      }
+
+      finalTotalAmount = Math.max(
+        ticketTotal + concessionTotal - promotionDiscount - pointsDiscountAmount,
+        0,
+      );
+
+      // 5d. Tạo bản ghi Booking ở trạng thái PENDING
+      const bookingEntity = queryRunner.manager.create(Booking, {
+        userId: userId ?? undefined,
+        staffId: staffId ?? undefined,
         showtimeId: dto.showtimeId,
         promotionId,
         bookingCode,
-        totalAmount: Math.max(totalAmount, 0),
-        discountAmount: discountAmount + pointsDiscountAmount,
-        pointsUsed,
+        totalAmount: finalTotalAmount,
+        discountAmount: promotionDiscount + pointsDiscountAmount,
+        pointsUsed: finalPointsUsed,
         status: EBookingStatus.PENDING,
-        source: dto.source || EBookingSource.ONLINE,
+        source: bookingSource,
         expiredAt,
       });
+      const savedBooking = await queryRunner.manager.save(
+        Booking,
+        bookingEntity,
+      );
+      savedBookingId = savedBooking.id;
 
-      savedBooking = await queryRunner.manager.save(Booking, booking);
-
-      // Cập nhật seat holds với bookingId (pessimistic: đã kiểm tra Redis hold ở trên)
-      await queryRunner.manager.update(
+      // 5e. Chuyển toàn bộ SeatHold từ HOLDING sang CONFIRMED và kiểm tra đủ số lượng để chặn 2 request song song tạo đơn rỗng
+      const seatHoldUpdate = await queryRunner.manager.update(
         SeatHold,
         {
           showtimeId: dto.showtimeId,
-          seatId: In(dto.seatIds),
+          seatId: In(uniqueSeatIds),
           userId: holderId,
           status: ESeatHoldStatus.HOLDING,
         },
         {
           bookingId: savedBooking.id,
           status: ESeatHoldStatus.CONFIRMED,
+          expiredAt,
         },
       );
 
-      // Tạo booking concessions
+      if (seatHoldUpdate.affected !== uniqueSeatIds.length) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'SEAT_HOLD_EXPIRED',
+          'Một số ghế đã hết thời gian giữ hoặc đã được đặt trong yêu cầu khác',
+        );
+      }
+
+      // 5f. Lưu chi tiết bắp nước đi kèm đơn hàng
       if (concessionItems.length > 0) {
-        const bookingConcessions = concessionItems.map(item =>
+        const bookingConcessions = concessionItems.map((item) =>
           queryRunner.manager.create(BookingConcession, {
             bookingId: savedBooking.id,
             productId: item.productId,
@@ -371,8 +495,15 @@ export class BookingService {
       }
 
       await queryRunner.commitTransaction();
-    } catch (err) {
+    } catch (error) {
       await queryRunner.rollbackTransaction();
+      if (error instanceof CustomException) {
+        throw error;
+      }
+      this.logger.error(
+        `Tạo booking thất bại cho suất chiếu #${dto.showtimeId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
       throw new CustomException(
         HttpStatus.INTERNAL_SERVER_ERROR,
         'BOOKING_CREATE_FAILED',
@@ -382,22 +513,30 @@ export class BookingService {
       await queryRunner.release();
     }
 
-    // Load full booking data
+    // Bước 6: Gia hạn TTL khóa ghế Redis đồng bộ với hạn thanh toán 5 phút của đơn
+    await this.redisService.extendSeatHoldTTL(
+      dto.showtimeId,
+      uniqueSeatIds,
+      holderId,
+      SEAT_HOLD_TTL_SECONDS,
+    );
+
     const fullBooking = await this.bookingRepository.findOne({
-      where: { id: savedBooking!.id },
-      relations: ['bookingConcessions', 'seatHolds'],
+      where: { id: savedBookingId },
+      relations: ['bookingConcessions', 'bookingConcessions.product', 'seatHolds', 'seatHolds.seat'],
     });
 
-    // Emit seat-update realtime sau khi booking được xác nhận
     await this.broadcastSeatUpdate(dto.showtimeId);
 
-    // Gửi thông báo yêu cầu thanh toán
     if (userId) {
-      const pointsMsg = pointsUsed > 0 ? ` (Đã dùng ${pointsUsed.toLocaleString()} điểm tích lũy)` : '';
+      const pointsMsg =
+        finalPointsUsed > 0
+          ? ` (Đã dùng ${finalPointsUsed.toLocaleString('vi-VN')} điểm tích lũy)`
+          : '';
       this.eventEmitter.emit('notification.create', {
         userId,
         subject: 'Đơn đặt vé chờ thanh toán',
-        content: `Bạn đã tạo đơn đặt vé mã ${bookingCode}. Vui lòng thanh toán ${Math.max(totalAmount, 0).toLocaleString()} VNĐ trong vòng 5 phút để hoàn tất.${pointsMsg}`,
+        content: `Bạn đã tạo đơn đặt vé mã ${bookingCode}. Vui lòng thanh toán ${finalTotalAmount.toLocaleString('vi-VN')} VNĐ trong vòng 5 phút để hoàn tất.${pointsMsg}`,
         type: ENotificationType.SYSTEM,
         link: '/booking-history',
       });
@@ -406,22 +545,236 @@ export class BookingService {
     return new ApiResponse(true, 'Tạo đơn đặt vé thành công', fullBooking!);
   }
 
+  // ─── CANCEL BOOKING ───────────────────────────────────────────────────
+
+  /**
+   * Hủy đơn đặt vé đang ở trạng thái PENDING trong 1 PostgreSQL Transaction:
+   * nhả SeatHold, hoàn điểm tích lũy, hoàn lượt voucher, hoàn tồn kho bắp nước và phát socket cập nhật ghế.
+   *
+   * @param bookingId ID đơn đặt vé cần hủy
+   * @param currentUser Thông tin người dùng thực hiện yêu cầu (chống IDOR)
+   * @returns Phản hồi hủy đơn thành công
+   */
+  async cancelBooking(
+    bookingId: number,
+    currentUser: IAuthenticatedUser,
+  ): Promise<ApiResponse<null>> {
+    let releasedShowtimeId = 0;
+    let releasedSeatIds: number[] = [];
+    let releasedHolderId: number | null = null;
+    let bookingCode = '';
+    let ownerUserId: number | null = null;
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      // Bước 1: Khóa hàng Booking bằng pessimistic_write để chống đua với IPN thanh toán hoặc cron hết hạn
+      const lockedBooking = await queryRunner.manager.findOne(Booking, {
+        where: { id: bookingId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!lockedBooking) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'BOOKING_NOT_FOUND',
+          'Không tìm thấy đơn đặt vé',
+        );
+      }
+
+      // Bước 2: Kiểm tra quyền sở hữu (chống IDOR: chủ đơn, nhân viên tạo đơn hoặc ADMIN)
+      const isAuthorized =
+        lockedBooking.userId === currentUser.id ||
+        lockedBooking.staffId === currentUser.id ||
+        currentUser.role === EUserRole.ADMIN;
+      if (!isAuthorized) {
+        throw new CustomException(
+          HttpStatus.FORBIDDEN,
+          'FORBIDDEN',
+          'Bạn không có quyền hủy đơn đặt vé này',
+        );
+      }
+
+      if (lockedBooking.status !== EBookingStatus.PENDING) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'CANNOT_CANCEL_BOOKING',
+          'Chỉ có thể hủy đơn đặt vé đang chờ thanh toán',
+        );
+      }
+
+      bookingCode = lockedBooking.bookingCode;
+      ownerUserId = lockedBooking.userId ?? null;
+      releasedShowtimeId = lockedBooking.showtimeId;
+      releasedHolderId = lockedBooking.staffId ?? lockedBooking.userId ?? null;
+
+      // Bước 3: Tải danh sách ghế và bắp nước thuộc đơn trong cùng transaction
+      const [seatHolds, bookingConcessions] = await Promise.all([
+        queryRunner.manager.find(SeatHold, {
+          where: { bookingId: lockedBooking.id },
+        }),
+        queryRunner.manager.find(BookingConcession, {
+          where: { bookingId: lockedBooking.id },
+        }),
+      ]);
+      releasedSeatIds = seatHolds.map((hold) => hold.seatId);
+
+      // Bước 4: Đổi trạng thái đơn sang CANCELLED và giải phóng SeatHold sang RELEASED
+      await queryRunner.manager.update(
+        Booking,
+        { id: lockedBooking.id },
+        { status: EBookingStatus.CANCELLED },
+      );
+      await queryRunner.manager.update(
+        SeatHold,
+        { bookingId: lockedBooking.id },
+        { status: ESeatHoldStatus.RELEASED },
+      );
+
+      // Bước 5: Hoàn trả điểm tích lũy, lượt dùng voucher và tồn kho bắp nước
+      if (lockedBooking.userId && lockedBooking.pointsUsed > 0) {
+        await queryRunner.manager
+          .createQueryBuilder()
+          .update(User)
+          .set({
+            loyaltyPoints: () => '"loyaltyPoints" + :pointsUsed',
+          })
+          .where('id = :userId', {
+            userId: lockedBooking.userId,
+            pointsUsed: lockedBooking.pointsUsed,
+          })
+          .execute();
+      }
+
+      if (lockedBooking.promotionId) {
+        await queryRunner.manager
+          .createQueryBuilder()
+          .update(Promotion)
+          .set({
+            usedCount: () => 'GREATEST("usedCount" - 1, 0)',
+          })
+          .where('id = :promotionId', {
+            promotionId: lockedBooking.promotionId,
+          })
+          .execute();
+      }
+
+      await this.restoreConcessionStocksInTransaction(
+        queryRunner.manager,
+        bookingConcessions,
+      );
+
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      if (error instanceof CustomException) {
+        throw error;
+      }
+      this.logger.error(
+        `Hủy đơn đặt vé #${bookingId} thất bại`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new CustomException(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        'BOOKING_CANCEL_FAILED',
+        'Không thể hủy đơn đặt vé, vui lòng thử lại',
+      );
+    } finally {
+      await queryRunner.release();
+    }
+
+    // Bước 6: Nhả khóa ghế Redis theo đúng chủ sở hữu và đồng bộ sơ đồ ghế realtime
+    if (releasedSeatIds.length > 0 && releasedHolderId) {
+      await this.redisService.releaseSeatsByOwner(
+        releasedShowtimeId,
+        releasedSeatIds,
+        releasedHolderId,
+      );
+    }
+    await this.broadcastSeatUpdate(releasedShowtimeId);
+
+    if (ownerUserId) {
+      this.eventEmitter.emit('notification.create', {
+        userId: ownerUserId,
+        subject: 'Đã hủy đơn đặt vé',
+        content: `Đơn đặt vé ${bookingCode} đã được hủy. Ghế và điểm tích lũy (nếu có) đã được hoàn trả.`,
+        type: ENotificationType.SYSTEM,
+        link: '/booking-history',
+      });
+    }
+
+    return new ApiResponse(true, 'Hủy đơn đặt vé thành công', null);
+  }
+
   // ─── QUERIES ──────────────────────────────────────────────────────────
 
-  async getBookedSeatsForShowtime(showtimeId: number): Promise<ApiResponse<any>> {
-    // Ghế đang bị hold trong Redis
+  /**
+   * Xem chi tiết đơn đặt vé kèm mã QR vé điện tử (kiểm tra quyền sở hữu chống IDOR).
+   */
+  async getBookingDetail(
+    bookingId: number,
+    currentUser: IAuthenticatedUser,
+  ): Promise<ApiResponse<Booking>> {
+    const booking = await this.bookingRepository.findOne({
+      where: { id: bookingId },
+      relations: [
+        'user',
+        'staff',
+        'showtime',
+        'showtime.movie',
+        'showtime.room',
+        'showtime.room.cinema',
+        'seatHolds',
+        'seatHolds.seat',
+        'tickets',
+        'tickets.seat',
+        'bookingConcessions',
+        'bookingConcessions.product',
+        'payment',
+        'promotion',
+      ],
+    });
+
+    if (!booking) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'BOOKING_NOT_FOUND',
+        'Không tìm thấy đơn đặt vé',
+      );
+    }
+
+    const isOwner =
+      booking.userId === currentUser.id || booking.staffId === currentUser.id;
+    const isOperator =
+      currentUser.role === EUserRole.ADMIN ||
+      currentUser.role === EUserRole.STAFF;
+
+    if (!isOwner && !isOperator) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'FORBIDDEN',
+        'Bạn không có quyền xem đơn đặt vé này',
+      );
+    }
+
+    return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', booking);
+  }
+
+  async getBookedSeatsForShowtime(
+    showtimeId: number,
+  ): Promise<ApiResponse<IShowtimeSeatsResponse>> {
     const heldSeatIds = await this.redisService.getHeldSeatIds(showtimeId);
 
-    // Ghế đã được đặt (booking PAID)
     const bookedSeats = await this.seatHoldRepository.find({
       where: {
         showtimeId,
-        status: In([ESeatHoldStatus.CONFIRMED]),
+        status: ESeatHoldStatus.CONFIRMED,
       },
-      relations: ['seat'],
+      select: ['seatId'],
     });
-
-    const bookedSeatIds = bookedSeats.map(h => h.seatId);
+    const bookedSeatIds = bookedSeats.map((h) => h.seatId);
 
     return new ApiResponse(true, 'Lấy danh sách ghế đã đặt/giữ thành công', {
       heldSeatIds,
@@ -430,10 +783,11 @@ export class BookingService {
     });
   }
 
-  async getAllBookings(page: number = 1, pageSize: number = 10): Promise<ApiResponse<Booking[]>> {
-    const currentPage = Number(page) || 1;
-    const currentPageSize = Number(pageSize) || 10;
-    const skip = (currentPage - 1) * currentPageSize;
+  async getAllBookings(
+    query: PaginationQueryDto,
+  ): Promise<ApiResponse<Booking[]>> {
+    const { page, pageSize } = query;
+    const skip = (page - 1) * pageSize;
 
     const [bookings, totalItems] = await this.bookingRepository.findAndCount({
       relations: [
@@ -442,201 +796,368 @@ export class BookingService {
         'showtime',
         'showtime.movie',
         'showtime.room',
+        'showtime.room.cinema',
         'seatHolds',
         'seatHolds.seat',
-        'payment',
-      ],
-      order: { createdAt: 'DESC' },
-      skip,
-      take: currentPageSize,
-    });
-
-    const totalPages = Math.ceil(totalItems / currentPageSize);
-    const response = new ApiResponse(true, 'Lấy danh sách đặt vé thành công', bookings);
-    response.pagination = {
-      page: currentPage,
-      pageSize: currentPageSize,
-      totalItems,
-      totalPages,
-    };
-    return response;
-  }
-
-  async getUserBookingHistory(userId: number, page: number = 1, pageSize: number = 10): Promise<ApiResponse<Booking[]>> {
-    const skip = (page - 1) * pageSize;
-    const [bookings, totalItems] = await this.bookingRepository.findAndCount({
-      where: { userId },
-      relations: [
-        'showtime',
-        'showtime.movie',
-        'showtime.room',
-        'seatHolds',
-        'seatHolds.seat',
-        'tickets',
-        'tickets.seat',
-        'bookingConcessions',
         'payment',
       ],
       order: { createdAt: 'DESC' },
       skip,
       take: pageSize,
     });
+
     const totalPages = Math.ceil(totalItems / pageSize);
-    const response = new ApiResponse(true, 'Lấy lịch sử đặt vé thành công', bookings);
-    response.pagination = { page: Number(page), pageSize: Number(pageSize), totalItems, totalPages };
-    return response;
+    return new ApiResponse(
+      true,
+      'Lấy danh sách đặt vé thành công',
+      bookings,
+      { page, pageSize, totalItems, totalPages },
+    );
   }
 
-  async updateBookingConcessions(bookingId: number, userId: number, dto: any): Promise<ApiResponse<any>> {
-    const booking = await this.bookingRepository.findOne({
-      where: { id: bookingId },
-      relations: ['bookingConcessions', 'promotion'],
+  async getUserBookingHistory(
+    userId: number,
+    query: PaginationQueryDto,
+  ): Promise<ApiResponse<Booking[]>> {
+    const { page, pageSize } = query;
+    const skip = (page - 1) * pageSize;
+
+    const [bookings, totalItems] = await this.bookingRepository.findAndCount({
+      where: { userId },
+      relations: [
+        'showtime',
+        'showtime.movie',
+        'showtime.room',
+        'showtime.room.cinema',
+        'seatHolds',
+        'seatHolds.seat',
+        'tickets',
+        'tickets.seat',
+        'bookingConcessions',
+        'bookingConcessions.product',
+        'payment',
+      ],
+      order: { createdAt: 'DESC' },
+      skip,
+      take: pageSize,
     });
 
-    if (!booking) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'BOOKING_NOT_FOUND', 'Không tìm thấy đơn đặt vé');
-    }
+    const totalPages = Math.ceil(totalItems / pageSize);
+    return new ApiResponse(
+      true,
+      'Lấy lịch sử đặt vé thành công',
+      bookings,
+      { page, pageSize, totalItems, totalPages },
+    );
+  }
 
-    if (booking.userId !== userId && booking.staffId !== userId) {
-      throw new CustomException(HttpStatus.FORBIDDEN, 'FORBIDDEN', 'Bạn không có quyền cập nhật đơn này');
-    }
+  // ─── UPDATE CONCESSIONS ON PENDING BOOKING ────────────────────────────
 
-    if (booking.status !== EBookingStatus.PENDING) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'INVALID_STATUS', 'Chỉ có thể cập nhật đơn chờ thanh toán');
-    }
+  /**
+   * Cập nhật danh sách bắp nước và điểm tích lũy cho đơn PENDING còn hạn trong PostgreSQL Transaction,
+   * đồng bộ delta tồn kho bắp nước và số dư điểm tích lũy an toàn.
+   */
+  async updateBookingConcessions(
+    bookingId: number,
+    currentUser: IAuthenticatedUser,
+    dto: UpdateBookingConcessionsDto,
+  ): Promise<ApiResponse<IUpdateConcessionsResponse>> {
+    // Bước 1: Chuẩn bị danh sách bắp nước mới từ DB (không tin giá từ client)
+    const { concessionItems } = await this.prepareConcessionItems(
+      dto.concessions ?? [],
+    );
 
-    const oldConcessionsTotal = booking.bookingConcessions.reduce((sum, bc) => sum + bc.subtotal, 0);
-    const ticketTotal = booking.totalAmount + booking.discountAmount - oldConcessionsTotal;
-
-    let newConcessionTotal = 0;
-    const concessionItems: any[] = [];
-
-    if (dto.concessions && dto.concessions.length > 0) {
-      for (const item of dto.concessions) {
-        const product = await this.concessionProductRepository.findOne({
-          where: { id: item.productId },
-        });
-        if (!product) {
-          throw new CustomException(HttpStatus.BAD_REQUEST, 'PRODUCT_NOT_FOUND', `Sản phẩm #${item.productId} không tồn tại`);
-        }
-        const subtotal = product.price * item.quantity;
-        newConcessionTotal += subtotal;
-        concessionItems.push({
-          productId: item.productId,
-          quantity: item.quantity,
-          unitPrice: product.price,
-          subtotal,
-        });
-      }
-    }
-
-    const validatedConcessionData = await this.buildConcessionItems(dto.concessions);
-    concessionItems.length = 0;
-    concessionItems.push(...validatedConcessionData.concessionItems);
-    newConcessionTotal = validatedConcessionData.concessionTotal;
-
-    let promotionDiscount = 0;
-    if (booking.promotion) {
-      if (booking.promotion.discountType === EDiscountType.PERCENTAGE) {
-        promotionDiscount = Math.floor((ticketTotal + newConcessionTotal) * booking.promotion.discountValue / 100);
-      } else {
-        promotionDiscount = booking.promotion.discountValue;
-      }
-    }
-
-    let pointsUsed = booking.pointsUsed || 0;
-    let pointsDiscountAmount = 0;
-    const user = booking.userId ? await this.userRepository.findOne({ where: { id: booking.userId } }) : null;
-
-    if (!user && (dto.redeemConcessionId || (dto.pointsToUse && dto.pointsToUse > 0))) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'USER_REQUIRED', 'Phải cung cấp tài khoản khách hàng để sử dụng điểm tích lũy');
-    }
-
-    if (user && dto.redeemConcessionId) {
-      const redeemConcessionProduct = await this.concessionProductRepository.findOne({
-        where: { id: dto.redeemConcessionId },
+    let redeemProduct: ConcessionProduct | null = null;
+    if (dto.redeemConcessionId) {
+      redeemProduct = await this.concessionProductRepository.findOne({
+        where: { id: dto.redeemConcessionId, isActive: true },
       });
-      if (!redeemConcessionProduct) {
-        throw new CustomException(HttpStatus.NOT_FOUND, 'PRODUCT_NOT_FOUND', 'Sản phẩm combo không tồn tại');
+      if (!redeemProduct) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'PRODUCT_NOT_FOUND',
+          'Sản phẩm combo đổi điểm không tồn tại hoặc đã ngừng kinh doanh',
+        );
       }
-      const pointsRequired = redeemConcessionProduct.price;
-      const availablePoints = user.loyaltyPoints + (booking.pointsUsed || 0);
-      if (availablePoints < pointsRequired) {
-        throw new CustomException(HttpStatus.BAD_REQUEST, 'INSUFFICIENT_POINTS', 'Không đủ điểm để đổi combo');
-      }
-      pointsUsed = pointsRequired;
-      pointsDiscountAmount = redeemConcessionProduct.price;
 
-      const alreadyInList = concessionItems.some(c => c.productId === dto.redeemConcessionId);
+      const alreadyInList = concessionItems.some(
+        (item) => item.productId === redeemProduct!.id,
+      );
       if (!alreadyInList) {
         concessionItems.push({
-          productId: redeemConcessionProduct.id,
+          productId: redeemProduct.id,
+          productName: redeemProduct.name,
           quantity: 1,
-          unitPrice: redeemConcessionProduct.price,
-          subtotal: redeemConcessionProduct.price,
+          unitPrice: redeemProduct.price,
+          subtotal: redeemProduct.price,
         });
-        newConcessionTotal += redeemConcessionProduct.price;
       }
-    } else if (user && dto.pointsToUse && dto.pointsToUse > 0) {
-      const availablePoints = user.loyaltyPoints + (booking.pointsUsed || 0);
-      if (availablePoints < dto.pointsToUse) {
-        throw new CustomException(HttpStatus.BAD_REQUEST, 'INSUFFICIENT_POINTS', 'Không đủ điểm');
-      }
-      const LOYALTY_MAX_DISCOUNT_RATE = 0.20;
-      const LOYALTY_POINT_VALUE = 1;
-      const subTotal = ticketTotal + newConcessionTotal;
-      const maxPointDiscount = Math.floor(subTotal * LOYALTY_MAX_DISCOUNT_RATE);
-      const requestedDiscount = Math.floor(dto.pointsToUse * LOYALTY_POINT_VALUE);
-      pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
-      pointsUsed = Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE);
-
-      if (pointsUsed > availablePoints) {
-        pointsUsed = availablePoints;
-        pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
-      }
-    } else {
-      pointsUsed = 0;
     }
 
-    const totalDiscountAmount = promotionDiscount + pointsDiscountAmount;
-    const newTotalAmount = ticketTotal + newConcessionTotal - totalDiscountAmount;
-    const pointsDifference = pointsUsed - (booking.pointsUsed || 0);
+    const newConcessionTotal = concessionItems.reduce(
+      (sum, item) => sum + item.subtotal,
+      0,
+    );
 
+    let resultPayload: IUpdateConcessionsResponse | null = null;
+    let notifyUserId: number | null = null;
+
+    // Bước 2: Mở transaction khóa Booking, tính lại giá vé + delta tồn kho + delta điểm
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
     try {
-      await queryRunner.manager.delete(BookingConcession, { bookingId });
+      const booking = await queryRunner.manager.findOne(Booking, {
+        where: { id: bookingId },
+        lock: { mode: 'pessimistic_write' },
+      });
 
+      if (!booking) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'BOOKING_NOT_FOUND',
+          'Không tìm thấy đơn đặt vé',
+        );
+      }
+
+      const isAuthorized =
+        booking.userId === currentUser.id ||
+        booking.staffId === currentUser.id ||
+        currentUser.role === EUserRole.ADMIN;
+      if (!isAuthorized) {
+        throw new CustomException(
+          HttpStatus.FORBIDDEN,
+          'FORBIDDEN',
+          'Bạn không có quyền cập nhật đơn này',
+        );
+      }
+
+      if (booking.status !== EBookingStatus.PENDING) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INVALID_STATUS',
+          'Chỉ có thể cập nhật đơn đang chờ thanh toán',
+        );
+      }
+
+      if (booking.expiredAt && booking.expiredAt.getTime() <= Date.now()) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'BOOKING_EXPIRED',
+          'Đơn đặt vé đã hết thời gian thanh toán',
+        );
+      }
+
+      // Tải các quan hệ phục vụ tái tính giá vé, khuyến mãi và delta tồn kho
+      const [oldConcessions, seatHolds, showtime, promotion] =
+        await Promise.all([
+          queryRunner.manager.find(BookingConcession, {
+            where: { bookingId: booking.id },
+          }),
+          queryRunner.manager.find(SeatHold, {
+            where: { bookingId: booking.id },
+            relations: ['seat', 'seat.room'],
+          }),
+          queryRunner.manager.findOne(Showtime, {
+            where: { id: booking.showtimeId },
+          }),
+          booking.promotionId
+            ? queryRunner.manager.findOne(Promotion, {
+                where: { id: booking.promotionId },
+              })
+            : Promise.resolve(null),
+        ]);
+
+      if (!showtime) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'SHOWTIME_NOT_FOUND',
+          'Không tìm thấy suất chiếu của đơn hàng',
+        );
+      }
+
+      // Tính lại tiền vé chính xác trực tiếp từ ghế và bảng giá (tránh sai lệch nếu tổng tiền cũ từng bị clamp về 0)
+      const dayType = this.getVietnamDayType(showtime.publicStartTime);
+      const seatsInBooking = seatHolds.map((hold) => hold.seat);
+      const ticketTotal = await this.calculateTicketTotal(
+        seatsInBooking,
+        dayType,
+      );
+
+      // Điều chỉnh tồn kho bắp nước theo delta giữa danh sách cũ và danh sách mới
+      await this.applyConcessionStockDeltaInTransaction(
+        queryRunner.manager,
+        oldConcessions,
+        concessionItems,
+      );
+
+      // Tính lại giảm giá voucher trên tổng mới (bao gồm cả combo đổi điểm)
+      let promotionDiscount = 0;
+      if (promotion) {
+        promotionDiscount =
+          promotion.discountType === EDiscountType.PERCENTAGE
+            ? Math.floor(
+                ((ticketTotal + newConcessionTotal) * promotion.discountValue) /
+                  100,
+              )
+            : promotion.discountValue;
+      }
+
+      // Kiểm tra và cập nhật delta điểm tích lũy an toàn với lock pessimistic_write trên User
+      let pointsUsed = 0;
+      let pointsDiscountAmount = 0;
+      let updatedUserPoints = 0;
+
+      if (
+        !booking.userId &&
+        (redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))
+      ) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'USER_REQUIRED',
+          'Phải cung cấp tài khoản khách hàng để sử dụng điểm tích lũy',
+        );
+      }
+
+      if (booking.userId) {
+        const lockedUser = await queryRunner.manager.findOne(User, {
+          where: { id: booking.userId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedUser) {
+          throw new CustomException(
+            HttpStatus.NOT_FOUND,
+            'USER_NOT_FOUND',
+            'Không tìm thấy tài khoản khách hàng',
+          );
+        }
+
+        const availablePoints =
+          lockedUser.loyaltyPoints + (booking.pointsUsed || 0);
+
+        if (redeemProduct) {
+          const pointsRequired = redeemProduct.price;
+          if (availablePoints < pointsRequired) {
+            throw new CustomException(
+              HttpStatus.BAD_REQUEST,
+              'INSUFFICIENT_POINTS',
+              `Không đủ điểm để đổi "${redeemProduct.name}"`,
+            );
+          }
+          pointsUsed = pointsRequired;
+          pointsDiscountAmount = redeemProduct.price;
+        } else if (dto.pointsToUse && dto.pointsToUse > 0) {
+          if (availablePoints < dto.pointsToUse) {
+            throw new CustomException(
+              HttpStatus.BAD_REQUEST,
+              'INSUFFICIENT_POINTS',
+              'Không đủ điểm tích lũy',
+            );
+          }
+          const subTotal = ticketTotal + newConcessionTotal;
+          const maxPointDiscount = Math.floor(
+            subTotal * LOYALTY_MAX_DISCOUNT_RATE,
+          );
+          const requestedDiscount = Math.floor(
+            dto.pointsToUse * LOYALTY_POINT_VALUE,
+          );
+          pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
+          pointsUsed = Math.min(
+            Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE),
+            availablePoints,
+          );
+          pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
+        }
+
+        const pointsDelta = pointsUsed - (booking.pointsUsed || 0);
+        if (pointsDelta > 0) {
+          const deductRes = await queryRunner.manager
+            .createQueryBuilder()
+            .update(User)
+            .set({ loyaltyPoints: () => '"loyaltyPoints" - :delta' })
+            .where('id = :userId AND "loyaltyPoints" >= :delta', {
+              userId: lockedUser.id,
+              delta: pointsDelta,
+            })
+            .execute();
+          if (deductRes.affected !== 1) {
+            throw new CustomException(
+              HttpStatus.BAD_REQUEST,
+              'INSUFFICIENT_POINTS',
+              'Không đủ điểm tích lũy',
+            );
+          }
+        } else if (pointsDelta < 0) {
+          await queryRunner.manager
+            .createQueryBuilder()
+            .update(User)
+            .set({ loyaltyPoints: () => '"loyaltyPoints" + :refund' })
+            .where('id = :userId', {
+              userId: lockedUser.id,
+              refund: Math.abs(pointsDelta),
+            })
+            .execute();
+        }
+
+        updatedUserPoints = availablePoints - pointsUsed;
+      }
+
+      const totalDiscountAmount = promotionDiscount + pointsDiscountAmount;
+      const newTotalAmount = Math.max(
+        ticketTotal + newConcessionTotal - totalDiscountAmount,
+        0,
+      );
+
+      await queryRunner.manager.delete(BookingConcession, {
+        bookingId: booking.id,
+      });
       if (concessionItems.length > 0) {
-        const newBookingConcessions = concessionItems.map(item =>
+        const newBookingConcessions = concessionItems.map((item) =>
           queryRunner.manager.create(BookingConcession, {
-            bookingId,
+            bookingId: booking.id,
             productId: item.productId,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             subtotal: item.subtotal,
           }),
         );
-        await queryRunner.manager.save(BookingConcession, newBookingConcessions);
+        await queryRunner.manager.save(
+          BookingConcession,
+          newBookingConcessions,
+        );
       }
 
-      await queryRunner.manager.update(Booking, bookingId, {
-        totalAmount: Math.max(newTotalAmount, 0),
+      await queryRunner.manager.update(Booking, booking.id, {
+        totalAmount: newTotalAmount,
         discountAmount: totalDiscountAmount,
         pointsUsed,
       });
 
-      if (user && pointsDifference !== 0) {
-        await queryRunner.manager.update(User, user.id, {
-          loyaltyPoints: () => `loyaltyPoints - ${pointsDifference}`,
-        });
-      }
-
       await queryRunner.commitTransaction();
-    } catch (err) {
+
+      notifyUserId = booking.userId ?? null;
+      resultPayload = {
+        ticketTotal,
+        concessionTotal: newConcessionTotal,
+        promotionDiscount,
+        pointsDiscountAmount,
+        comboRedeemAmount: redeemProduct ? pointsDiscountAmount : 0,
+        totalDiscountAmount,
+        pointsUsed,
+        totalAmount: newTotalAmount,
+        estimatedPointsEarned: Math.floor(newTotalAmount * LOYALTY_EARN_RATE),
+        loyaltyPoints: updatedUserPoints,
+      };
+    } catch (error) {
       await queryRunner.rollbackTransaction();
+      if (error instanceof CustomException) {
+        throw error;
+      }
+      this.logger.error(
+        `Cập nhật bắp nước cho đơn #${bookingId} thất bại`,
+        error instanceof Error ? error.stack : undefined,
+      );
       throw new CustomException(
         HttpStatus.INTERNAL_SERVER_ERROR,
         'BOOKING_UPDATE_FAILED',
@@ -646,66 +1167,214 @@ export class BookingService {
       await queryRunner.release();
     }
 
-    this.eventEmitter.emit('notification.create', {
-      userId,
-      subject: 'Cập nhật dịch vụ thành công',
-      content: 'Đơn đặt vé của bạn đã được cập nhật thông tin bắp nước thành công.',
-      type: ENotificationType.SYSTEM,
-      link: '/booking-history',
-    });
-
-    const estimatedPointsEarned = Math.floor(Math.max(newTotalAmount, 0) * 0.10);
-
-    return new ApiResponse(true, 'Cập nhật bắp nước thành công', {
-      ticketTotal,
-      concessionTotal: newConcessionTotal,
-      promotionDiscount,
-      pointsDiscountAmount,
-      comboRedeemAmount: dto.redeemConcessionId ? pointsDiscountAmount : 0,
-      totalDiscountAmount,
-      pointsUsed,
-      totalAmount: Math.max(newTotalAmount, 0),
-      estimatedPointsEarned,
-      loyaltyPoints: user ? user.loyaltyPoints + (booking.pointsUsed || 0) : 0,
-    });
-  }
-
-  private async buildConcessionItems(
-    concessions: Array<{ productId: number; quantity: number }> = [],
-  ): Promise<{
-    concessionItems: { productId: number; quantity: number; unitPrice: number; subtotal: number }[];
-    concessionTotal: number;
-  }> {
-    const quantityByProduct = new Map<number, number>();
-
-    for (const item of concessions) {
-      const productId = Number(item.productId);
-      const quantity = Number(item.quantity);
-
-      if (!Number.isInteger(productId) || !Number.isInteger(quantity) || quantity <= 0) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'INVALID_CONCESSION_QUANTITY',
-          'So luong bap nuoc khong hop le',
-        );
-      }
-
-      quantityByProduct.set(productId, (quantityByProduct.get(productId) ?? 0) + quantity);
+    if (notifyUserId) {
+      this.eventEmitter.emit('notification.create', {
+        userId: notifyUserId,
+        subject: 'Cập nhật dịch vụ thành công',
+        content:
+          'Đơn đặt vé của bạn đã được cập nhật thông tin bắp nước thành công.',
+        type: ENotificationType.SYSTEM,
+        link: '/booking-history',
+      });
     }
 
+    return new ApiResponse(
+      true,
+      'Cập nhật bắp nước thành công',
+      resultPayload!,
+    );
+  }
+
+  // ─── STAFF POS WRAPPERS ───────────────────────────────────────────────
+
+  async staffHoldSeats(
+    staffId: number,
+    dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
+    return this.holdSeats(staffId, dto);
+  }
+
+  async staffCreateBooking(
+    staffId: number,
+    dto: CreateBookingDto,
+  ): Promise<ApiResponse<Booking>> {
+    const customerId = dto.customerId ?? null;
+    return this.createBooking(customerId, dto, staffId);
+  }
+
+  // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
+
+  private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
+    const showtime = await this.showtimeRepository.findOne({
+      where: { id: showtimeId },
+    });
+    if (!showtime) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'SHOWTIME_NOT_FOUND',
+        'Không tìm thấy suất chiếu',
+      );
+    }
+
+    if (
+      showtime.status === EShowtimeStatus.COMPLETED ||
+      showtime.status === EShowtimeStatus.CANCELLED
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SHOWTIME_NOT_BOOKABLE',
+        'Suất chiếu này đã kết thúc hoặc bị hủy, không thể đặt vé',
+      );
+    }
+
+    if (new Date(showtime.publicStartTime).getTime() <= Date.now()) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SHOWTIME_ALREADY_STARTED',
+        'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
+      );
+    }
+
+    return showtime;
+  }
+
+  private async validateSeatsInRoom(
+    seatIds: number[],
+    roomId: number,
+  ): Promise<Seat[]> {
+    const seats = await this.seatRepository.find({
+      where: { id: In(seatIds) },
+      relations: ['room'],
+    });
+
+    if (seats.length !== seatIds.length) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_SEAT',
+        'Danh sách ghế chứa ghế không tồn tại',
+      );
+    }
+
+    const wrongRoomSeats = seats.filter((seat) => seat.roomId !== roomId);
+    if (wrongRoomSeats.length > 0) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SEAT_ROOM_MISMATCH',
+        'Ghế được chọn không thuộc phòng chiếu của suất chiếu này',
+      );
+    }
+
+    const maintenanceSeats = seats.filter(
+      (seat) => seat.status === ESeatStatus.MAINTENANCE,
+    );
+    if (maintenanceSeats.length > 0) {
+      const seatLabels = maintenanceSeats.map(
+        (s) => s.label || `${s.row}${s.number}`,
+      );
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SEAT_UNDER_MAINTENANCE',
+        `Ghế ${seatLabels.join(', ')} đang bảo trì, không thể đặt`,
+      );
+    }
+
+    return seats;
+  }
+
+  private getVietnamDayType(dateInput: Date | string): EDayType {
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: VIETNAM_TIMEZONE,
+      weekday: 'short',
+    }).format(new Date(dateInput));
+
+    return weekday === 'Sat' || weekday === 'Sun'
+      ? EDayType.WEEKEND
+      : EDayType.WEEKDAY;
+  }
+
+  private async calculateTicketTotal(
+    seats: Seat[],
+    dayType: EDayType,
+  ): Promise<number> {
+    const roomTypes = [
+      ...new Set(
+        seats
+          .map((seat) => seat.room?.roomType)
+          .filter((rt): rt is ERoomType => Boolean(rt)),
+      ),
+    ];
+
+    if (roomTypes.length === 0) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'TICKET_PRICE_NOT_FOUND',
+        'Không xác định được loại phòng chiếu để tính giá vé',
+      );
+    }
+
+    // Truy vấn batch bảng giá cho tất cả loại phòng liên quan thay vì query lặp theo từng ghế
+    const ticketPrices = await this.ticketPriceRepository.find({
+      where: {
+        roomType: In(roomTypes),
+        dayType,
+      },
+    });
+    const priceByRoomType = new Map<ERoomType, number>(
+      ticketPrices.map((tp) => [tp.roomType, tp.price]),
+    );
+
+    let total = 0;
+    for (const seat of seats) {
+      const price = priceByRoomType.get(seat.room.roomType);
+      if (price === undefined) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'TICKET_PRICE_NOT_FOUND',
+          'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
+        );
+      }
+      total += price;
+    }
+
+    return total;
+  }
+
+  private async prepareConcessionItems(
+    concessions: ConcessionItemDto[],
+  ): Promise<{
+    concessionItems: IComputedConcessionItem[];
+    concessionTotal: number;
+  }> {
+    if (concessions.length === 0) {
+      return { concessionItems: [], concessionTotal: 0 };
+    }
+
+    const quantityByProduct = new Map<number, number>();
+    for (const item of concessions) {
+      quantityByProduct.set(
+        item.productId,
+        (quantityByProduct.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+
+    const productIds = [...quantityByProduct.keys()];
+    const products = await this.concessionProductRepository.find({
+      where: { id: In(productIds), isActive: true },
+    });
+    const productMap = new Map<number, ConcessionProduct>(
+      products.map((p) => [p.id, p]),
+    );
+
+    const concessionItems: IComputedConcessionItem[] = [];
     let concessionTotal = 0;
-    const concessionItems: { productId: number; quantity: number; unitPrice: number; subtotal: number }[] = [];
 
     for (const [productId, quantity] of quantityByProduct.entries()) {
-      const product = await this.concessionProductRepository.findOne({
-        where: { id: productId },
-      });
-
+      const product = productMap.get(productId);
       if (!product) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'PRODUCT_NOT_FOUND',
-          `San pham #${productId} khong ton tai`,
+          `Sản phẩm #${productId} không tồn tại hoặc đã ngừng kinh doanh`,
         );
       }
 
@@ -713,7 +1382,7 @@ export class BookingService {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'INSUFFICIENT_CONCESSION_STOCK',
-          `San pham "${product.name}" chi con ${product.stockQuantity}`,
+          `Sản phẩm "${product.name}" chỉ còn ${product.stockQuantity} trong kho`,
         );
       }
 
@@ -721,6 +1390,7 @@ export class BookingService {
       concessionTotal += subtotal;
       concessionItems.push({
         productId,
+        productName: product.name,
         quantity,
         unitPrice: product.price,
         subtotal,
@@ -730,41 +1400,288 @@ export class BookingService {
     return { concessionItems, concessionTotal };
   }
 
-  private generateBookingCode(): string {
-    const prefix = 'BK';
-    const timestamp = Date.now().toString(36).toUpperCase();
-    const random = Math.random().toString(36).substring(2, 6).toUpperCase();
-    return `${prefix}-${timestamp}-${random}`;
+  private async applyPromotionInTransaction(
+    manager: EntityManager,
+    code: string,
+    movieId: number,
+    subtotal: number,
+    now: Date,
+  ): Promise<{ promotionId: number; discountAmount: number }> {
+    const promotion = await manager.findOne(Promotion, {
+      where: { code },
+    });
+
+    if (!promotion || !promotion.isActive) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_INVALID',
+        'Mã khuyến mãi không tồn tại hoặc đã ngừng áp dụng',
+      );
+    }
+
+    // So sánh ngày hiệu lực theo giờ Việt Nam: bắt đầu từ 00:00:00 và hết hạn vào cuối 23:59:59.999 ngày endDate
+    const startBound = this.parseDateStartVN(promotion.startDate);
+    const endBound = this.parseDateEndVN(promotion.endDate);
+    if (now < startBound || now > endBound) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_EXPIRED',
+        'Mã khuyến mãi chưa đến thời gian áp dụng hoặc đã hết hạn',
+      );
+    }
+
+    if (promotion.movieId && promotion.movieId !== movieId) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_MOVIE_MISMATCH',
+        'Mã khuyến mãi không áp dụng cho bộ phim này',
+      );
+    }
+
+    // Tăng usedCount nguyên tử kèm điều kiện biên maxUsage chống race condition vượt hạn mức
+    const updateRes = await manager
+      .createQueryBuilder()
+      .update(Promotion)
+      .set({ usedCount: () => '"usedCount" + 1' })
+      .where(
+        'id = :id AND "isActive" = true AND ("maxUsage" IS NULL OR "usedCount" < "maxUsage")',
+        { id: promotion.id },
+      )
+      .execute();
+
+    if (updateRes.affected !== 1) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_EXHAUSTED',
+        'Mã khuyến mãi đã hết lượt sử dụng',
+      );
+    }
+
+    const discountAmount =
+      promotion.discountType === EDiscountType.PERCENTAGE
+        ? Math.floor((subtotal * promotion.discountValue) / 100)
+        : promotion.discountValue;
+
+    return { promotionId: promotion.id, discountAmount };
   }
 
-  // ─── Socket Broadcast Helper ──────────────────────────────────────────
+  private async deductConcessionStocksInTransaction(
+    manager: EntityManager,
+    items: IComputedConcessionItem[],
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
 
-  /**
-   * Lấy trạng thái ghế hiện tại từ Redis + DB rồi broadcast tới
-   * tất cả client đang xem suất chiếu đó qua WebSocket.
-   * Nếu SeatGateway chưa được khởi tạo thì bỏ qua (optional injection).
-   */
+    // Sắp xếp theo productId tăng dần để cố định thứ tự khóa hàng, ngăn deadlock giữa 2 giao dịch song song
+    const sortedItems = [...items].sort((a, b) => a.productId - b.productId);
+
+    for (const item of sortedItems) {
+      const updateRes = await manager
+        .createQueryBuilder()
+        .update(ConcessionProduct)
+        .set({ stockQuantity: () => '"stockQuantity" - :qty' })
+        .where(
+          'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
+          { id: item.productId, qty: item.quantity },
+        )
+        .execute();
+
+      if (updateRes.affected !== 1) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_CONCESSION_STOCK',
+          `Sản phẩm "${item.productName}" không đủ số lượng trong kho`,
+        );
+      }
+    }
+  }
+
+  private async restoreConcessionStocksInTransaction(
+    manager: EntityManager,
+    concessions: Array<{ productId: number; quantity: number }>,
+  ): Promise<void> {
+    if (concessions.length === 0) {
+      return;
+    }
+
+    const sorted = [...concessions].sort((a, b) => a.productId - b.productId);
+    for (const item of sorted) {
+      await manager
+        .createQueryBuilder()
+        .update(ConcessionProduct)
+        .set({ stockQuantity: () => '"stockQuantity" + :qty' })
+        .where('id = :id', { id: item.productId, qty: item.quantity })
+        .execute();
+    }
+  }
+
+  private async applyConcessionStockDeltaInTransaction(
+    manager: EntityManager,
+    oldItems: BookingConcession[],
+    newItems: IComputedConcessionItem[],
+  ): Promise<void> {
+    const deltaByProduct = new Map<number, { delta: number; name: string }>();
+
+    for (const oldItem of oldItems) {
+      const current = deltaByProduct.get(oldItem.productId) ?? {
+        delta: 0,
+        name: `#${oldItem.productId}`,
+      };
+      current.delta -= oldItem.quantity;
+      deltaByProduct.set(oldItem.productId, current);
+    }
+
+    for (const newItem of newItems) {
+      const current = deltaByProduct.get(newItem.productId) ?? {
+        delta: 0,
+        name: newItem.productName,
+      };
+      current.delta += newItem.quantity;
+      current.name = newItem.productName;
+      deltaByProduct.set(newItem.productId, current);
+    }
+
+    const sortedProductIds = [...deltaByProduct.keys()].sort((a, b) => a - b);
+    for (const productId of sortedProductIds) {
+      const entry = deltaByProduct.get(productId)!;
+      if (entry.delta > 0) {
+        const deductRes = await manager
+          .createQueryBuilder()
+          .update(ConcessionProduct)
+          .set({ stockQuantity: () => '"stockQuantity" - :qty' })
+          .where(
+            'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
+            { id: productId, qty: entry.delta },
+          )
+          .execute();
+        if (deductRes.affected !== 1) {
+          throw new CustomException(
+            HttpStatus.BAD_REQUEST,
+            'INSUFFICIENT_CONCESSION_STOCK',
+            `Sản phẩm "${entry.name}" không đủ số lượng trong kho`,
+          );
+        }
+      } else if (entry.delta < 0) {
+        await manager
+          .createQueryBuilder()
+          .update(ConcessionProduct)
+          .set({ stockQuantity: () => '"stockQuantity" + :qty' })
+          .where('id = :id', { id: productId, qty: Math.abs(entry.delta) })
+          .execute();
+      }
+    }
+  }
+
+  private async deductLoyaltyPointsInTransaction(
+    manager: EntityManager,
+    userId: number,
+    subtotal: number,
+    redeemProduct: ConcessionProduct | null,
+    requestedPoints: number,
+  ): Promise<{ pointsUsed: number; pointsDiscountAmount: number }> {
+    const lockedUser = await manager.findOne(User, {
+      where: { id: userId },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!lockedUser) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy tài khoản khách hàng',
+      );
+    }
+
+    let pointsUsed = 0;
+    let pointsDiscountAmount = 0;
+
+    if (redeemProduct) {
+      const pointsRequired = redeemProduct.price;
+      if (lockedUser.loyaltyPoints < pointsRequired) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_POINTS',
+          `Không đủ điểm để đổi "${redeemProduct.name}". Cần ${pointsRequired.toLocaleString('vi-VN')} điểm, bạn có ${lockedUser.loyaltyPoints.toLocaleString('vi-VN')} điểm.`,
+        );
+      }
+      pointsUsed = pointsRequired;
+      pointsDiscountAmount = redeemProduct.price;
+    } else if (requestedPoints > 0) {
+      if (lockedUser.loyaltyPoints < requestedPoints) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_POINTS',
+          `Không đủ điểm. Bạn có ${lockedUser.loyaltyPoints.toLocaleString('vi-VN')} điểm, yêu cầu ${requestedPoints.toLocaleString('vi-VN')} điểm.`,
+        );
+      }
+      const maxPointDiscount = Math.floor(subtotal * LOYALTY_MAX_DISCOUNT_RATE);
+      const requestedDiscount = Math.floor(
+        requestedPoints * LOYALTY_POINT_VALUE,
+      );
+      pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
+      pointsUsed = Math.min(
+        Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE),
+        lockedUser.loyaltyPoints,
+      );
+      pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
+    }
+
+    if (pointsUsed > 0) {
+      const updateRes = await manager
+        .createQueryBuilder()
+        .update(User)
+        .set({ loyaltyPoints: () => '"loyaltyPoints" - :pointsUsed' })
+        .where('id = :userId AND "loyaltyPoints" >= :pointsUsed', {
+          userId,
+          pointsUsed,
+        })
+        .execute();
+
+      if (updateRes.affected !== 1) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_POINTS',
+          'Không đủ điểm tích lũy để hoàn tất giao dịch',
+        );
+      }
+    }
+
+    return { pointsUsed, pointsDiscountAmount };
+  }
+
+  private parseDateStartVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T00:00:00.000${VIETNAM_OFFSET}`);
+  }
+
+  private parseDateEndVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T23:59:59.999${VIETNAM_OFFSET}`);
+  }
+
+  private extractDateOnlyString(dateValue: Date | string): string {
+    if (typeof dateValue === 'string') {
+      return dateValue.slice(0, 10);
+    }
+    return dateValue.toISOString().slice(0, 10);
+  }
+
+  private generateBookingCode(): string {
+    const timestamp = Date.now().toString(36).toUpperCase();
+    const randomPart = randomBytes(3).toString('hex').toUpperCase();
+    return `BK-${timestamp}-${randomPart}`;
+  }
+
   private async broadcastSeatUpdate(showtimeId: number): Promise<void> {
     if (!this.seatGateway) return;
 
-    // Ghế đang bị giữ trong Redis (hold tạm)
     const heldSeatIds = await this.redisService.getHeldSeatIds(showtimeId);
-
-    // Ghế đã được đặt chính thức (CONFIRMED)
     const confirmedHolds = await this.seatHoldRepository.find({
       where: { showtimeId, status: ESeatHoldStatus.CONFIRMED },
       select: ['seatId'],
     });
     const bookedSeatIds = confirmedHolds.map((h) => h.seatId);
     this.seatGateway.emitSeatUpdate(showtimeId, heldSeatIds, bookedSeatIds);
-  }
-
-  async staffHoldSeats(staffId: number, dto: HoldSeatsDto | any): Promise<ApiResponse<any>> {
-    return this.holdSeats(staffId, dto);
-  }
-
-  async staffCreateBooking(staffId: number, dto: CreateBookingDto | any): Promise<ApiResponse<Booking>> {
-    const customerId = dto.customerId || null;
-    return this.createBooking(customerId, dto, staffId);
   }
 }
