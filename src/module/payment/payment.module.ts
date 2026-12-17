@@ -1,34 +1,21 @@
-import { Module, forwardRef } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ScheduleModule } from '@nestjs/schedule';
-
-import { Payment } from './entities/payment.entity';
+import { BookingModule } from '../booking/booking.module';
 import { Booking } from '../booking/entities/booking.entity';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
-import { BookingConcession } from '../booking/entities/booking-concession.entity';
-import { ConcessionProduct } from '../concession/entities/concession-product.entity';
-import { User } from '../users/entities/user.entity';
-
-import { PaymentService } from './payment.service';
-import { PaymentController } from './payment.controller';
-
-import { MomoService } from './services/momo.service';
-import { VnpayService } from './services/vnpay.service';
-import { PaypalService } from './services/paypal.service';
-
-import { AuthModule } from '../auth/auth.module';
-import { TicketModule } from '../ticket/ticket.module';
-import { RedisModule } from '../redis/redis.module';
-import { BookingModule } from '../booking/booking.module';
 import { MailModule } from '../mails/mail.module';
+import { TicketModule } from '../ticket/ticket.module';
+import { Payment } from './entities/payment.entity';
+import { PaymentController } from './payment.controller';
+import { PaymentService } from './payment.service';
+import { MomoService } from './services/momo.service';
+import { PaypalService } from './services/paypal.service';
+import { VnpayService } from './services/vnpay.service';
 
 @Module({
   imports: [
-    ScheduleModule,
-    TypeOrmModule.forFeature([Payment, Booking, SeatHold, BookingConcession, ConcessionProduct, User]),
-    AuthModule,
+    TypeOrmModule.forFeature([Payment, Booking, SeatHold]),
     TicketModule,
-    RedisModule,
     forwardRef(() => BookingModule),
     MailModule,
   ],

@@ -1,93 +1,175 @@
 import {
-  Controller, Get, Post, Body, Param, ParseIntPipe,
-  UseGuards, HttpCode, HttpStatus, Request, Req, Res, Query,
-  Headers, RawBodyRequest,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
 } from '@nestjs/common';
-import { PaymentService } from './payment.service';
-import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
+import { ConfigService } from '@nestjs/config';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
+import { ENV_VARS } from '../../constants/env.constants';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
+import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
+import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
+import {
+  ICreatePaymentUrlResponse,
+  IPaymentStatusResponse,
+  IPrepareCheckoutResponse,
+  IVnpayIpnResponse,
+  PaymentService,
+} from './payment.service';
+import type { IMoMoIpnPayload } from './services/momo.service';
+import type { VnpayQueryParams } from './services/vnpay.service';
 
 @Controller('payments')
 export class PaymentController {
-  constructor(private readonly paymentService: PaymentService) {}
+  constructor(
+    private readonly paymentService: PaymentService,
+    private readonly configService: ConfigService,
+  ) {}
 
-  // Lấy tóm tắt đơn hàng để hiển thị trên trang checkout
   @Get('prepare/:bookingId')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async prepareCheckout(
-    @Request() req,
+    @Req() req: IAuthenticatedRequest,
     @Param('bookingId', ParseIntPipe) bookingId: number,
-  ) {
-    return this.paymentService.prepareCheckout(req.user.id, bookingId);
+  ): Promise<ApiResponse<IPrepareCheckoutResponse>> {
+    return this.paymentService.prepareCheckout(req.user, bookingId);
   }
 
-  // Tạo payUrl, trả về để frontend redirect
   @Post('checkout')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async createPaymentUrl(@Request() req, @Req() rawReq: any, @Body() dto: CreatePaymentUrlDto) {
-    const ipAddr = rawReq.headers['x-forwarded-for'] || rawReq.socket?.remoteAddress || rawReq.ip || '127.0.0.1';
-    return this.paymentService.createPaymentUrl(req.user.id, dto, ipAddr);
+  async createPaymentUrl(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: CreatePaymentUrlDto,
+  ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
+    const clientIp = this.extractClientIpv4(req);
+    return this.paymentService.createPaymentUrl(req.user, dto, clientIp);
   }
 
-  // Frontend gọi để lấy trạng thái thanh toán sau khi quay về từ gateway
   @Get('status/:bookingId')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async getPaymentStatus(
-    @Request() req,
+    @Req() req: IAuthenticatedRequest,
     @Param('bookingId', ParseIntPipe) bookingId: number,
-  ) {
-    return this.paymentService.getPaymentStatus(req.user.id, bookingId);
+  ): Promise<ApiResponse<IPaymentStatusResponse>> {
+    return this.paymentService.getPaymentStatus(req.user, bookingId);
   }
 
-  // Endpoint không cần JWT – dùng bookingCode từ returnUrl gateway
   @Get('status-by-code/:bookingCode')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async getPaymentStatusByCode(@Param('bookingCode') bookingCode: string) {
-    return this.paymentService.getPaymentStatusByBookingCode(bookingCode);
+  async getPaymentStatusByCode(
+    @Req() req: IAuthenticatedRequest,
+    @Param('bookingCode') bookingCode: string,
+  ): Promise<ApiResponse<IPaymentStatusResponse>> {
+    return this.paymentService.getPaymentStatusByBookingCode(
+      req.user,
+      bookingCode,
+    );
   }
 
-
-  // ─── IPN / Webhook endpoints (không cần JWT, cần verify signature) ───
+  // ─── IPN / WEBHOOK ENDPOINTS (BỎ RATE LIMIT, BẮT BUỘC VERIFY CHỮ KÝ) ──
 
   @Post('momo/ipn')
+  @SkipThrottle()
   @HttpCode(HttpStatus.NO_CONTENT)
-  async handleMoMoIPN(@Body() ipnData: Record<string, any>) {
+  async handleMoMoIPN(@Body() ipnData: IMoMoIpnPayload): Promise<void> {
     await this.paymentService.processMoMoIPN(ipnData);
   }
 
   @Get('vnpay/ipn')
-  async handleVnpayIPN(@Query() query: Record<string, any>) {
+  @SkipThrottle()
+  async handleVnpayIPN(
+    @Query() query: VnpayQueryParams,
+  ): Promise<IVnpayIpnResponse> {
     return this.paymentService.processVnpayIPN(query);
   }
 
-  // VNPay / MoMo returnUrl – chỉ redirect về FE với bookingCode, KHÔNG xử lý thanh toán
+  // ─── RETURN URL REDIRECTS ─────────────────────────────────────────────
+
   @Get('vnpay/return')
-  async handleVnpayReturn(@Query('vnp_TxnRef') bookingCode: string, @Res() res: any) {
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
-    return res.redirect(`${frontendUrl}/booking/payment-result?bookingCode=${bookingCode}`);
+  handleVnpayReturn(
+    @Query('vnp_TxnRef') bookingCode: string,
+    @Res() res: Response,
+  ): void {
+    const encoded = encodeURIComponent(bookingCode ?? '');
+    res.redirect(
+      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+    );
   }
 
   @Get('momo/return')
-  async handleMoMoReturn(@Query('orderId') bookingCode: string, @Res() res: any) {
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
-    return res.redirect(`${frontendUrl}/booking/payment-result?bookingCode=${bookingCode}`);
+  handleMoMoReturn(
+    @Query('orderId') bookingCode: string,
+    @Res() res: Response,
+  ): void {
+    const encoded = encodeURIComponent(bookingCode ?? '');
+    res.redirect(
+      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+    );
   }
 
-  // PayPal: user approve → BE capture → redirect về FE
   @Get('paypal/capture')
-  async handlePayPalCapture(@Query('bookingCode') bookingCode: string, @Res() res: any) {
-    await this.paymentService.capturePayPalOrder(bookingCode);
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
-    return res.redirect(`${frontendUrl}/booking/payment-result?bookingCode=${bookingCode}`);
+  async handlePayPalCapture(
+    @Query('bookingCode') bookingCode: string,
+    @Query('token') paypalToken: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    await this.paymentService.capturePayPalOrder(
+      bookingCode ?? '',
+      paypalToken,
+    );
+    const encoded = encodeURIComponent(bookingCode ?? '');
+    res.redirect(
+      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+    );
   }
 
   @Get('paypal/cancel')
-  async handlePayPalCancel(@Query('bookingCode') bookingCode: string, @Res() res: any) {
-    await this.paymentService.cancelPayPalOrder(bookingCode);
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
-    return res.redirect(`${frontendUrl}/booking/payment-result?bookingCode=${bookingCode}`);
+  async handlePayPalCancel(
+    @Query('bookingCode') bookingCode: string,
+    @Query('token') paypalToken: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    await this.paymentService.cancelPayPalOrder(
+      bookingCode ?? '',
+      paypalToken,
+    );
+    const encoded = encodeURIComponent(bookingCode ?? '');
+    res.redirect(
+      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+    );
+  }
+
+  private getPrimaryFrontendUrl(): string {
+    const raw =
+      this.configService.get<string>(ENV_VARS.FRONTEND_URL) ||
+      'http://localhost:5173';
+    return raw.split(',')[0].trim();
+  }
+
+  private extractClientIpv4(req: IAuthenticatedRequest): string {
+    const forwarded = req.headers['x-forwarded-for'];
+    const rawIp =
+      (Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0]) ||
+      req.socket?.remoteAddress ||
+      req.ip ||
+      '127.0.0.1';
+    const cleaned = rawIp.trim().replace(/^::ffff:/, '');
+    return cleaned === '::1' ? '127.0.0.1' : cleaned;
   }
 }

@@ -1,13 +1,33 @@
 import {
-  Controller, Get, Post, Put, Delete, Body, Param,
-  ParseIntPipe, Query, UseGuards, HttpCode, HttpStatus,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  UseGuards,
 } from '@nestjs/common';
-import { PromotionService } from './promotion.service';
-import { CreatePromotionDto, UpdatePromotionDto, CheckPromotionDto } from './dto/promotion.dto';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
+import {
+  CheckPromotionDto,
+  CreatePromotionDto,
+  UpdatePromotionDto,
+} from './dto/promotion.dto';
+import { Promotion } from './entities/promotion.entity';
+import {
+  ICheckedPromotionResponse,
+  PromotionService,
+} from './promotion.service';
 
 @Controller('promotions')
 export class PromotionController {
@@ -15,9 +35,11 @@ export class PromotionController {
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body() dto: CreatePromotionDto) {
+  async create(
+    @Body() dto: CreatePromotionDto,
+  ): Promise<ApiResponse<Promotion>> {
     return this.promotionService.create(dto);
   }
 
@@ -26,43 +48,48 @@ export class PromotionController {
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async findAll(
-    @Query('page') page: number = 1,
-    @Query('pageSize') pageSize: number = 10,
-  ) {
-    return this.promotionService.findAll(page, pageSize);
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponse<Promotion[]>> {
+    return this.promotionService.findAll(query);
+  }
+
+  @Post('check-promotion')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async checkPromotion(
+    @Body() dto: CheckPromotionDto,
+  ): Promise<ApiResponse<ICheckedPromotionResponse>> {
+    return this.promotionService.checkPromotion(dto);
   }
 
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
-  async findOne(@Param('id', ParseIntPipe) id: number) {
+  async findOne(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<Promotion>> {
     return this.promotionService.findOne(id);
   }
 
   @Put(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdatePromotionDto,
-  ) {
+  ): Promise<ApiResponse<Promotion>> {
     return this.promotionService.update(id, dto);
   }
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
-  async remove(@Param('id', ParseIntPipe) id: number) {
+  async remove(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<null>> {
     return this.promotionService.remove(id);
-  }
-
-  @Post('check-promotion')
-  @UseGuards(JwtAuthGuard)
-  @HttpCode(HttpStatus.OK)
-  async checkPromotion(@Body() dto: CheckPromotionDto) {
-    return this.promotionService.checkPromotion(dto);
   }
 }

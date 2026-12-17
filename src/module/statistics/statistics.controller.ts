@@ -1,10 +1,19 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
-import { StatisticsService } from './statistics.service';
-import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
-import { Roles } from '../../core/security/roles/roles.decorator';
-import { EUserRole } from '../users/enums/user.enum';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
+import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
+import { EUserRole } from '../users/enums/user.enum';
+import {
+  GetMoviePerformanceQueryDto,
+  GetRevenueQueryDto,
+} from './dto/statistics-query.dto';
+import {
+  DashboardSummaryData,
+  MoviePerformanceItem,
+  RevenueStatisticItem,
+  StatisticsService,
+} from './statistics.service';
 
 @Controller('statistics')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -13,17 +22,21 @@ export class StatisticsController {
   constructor(private readonly statisticsService: StatisticsService) {}
 
   @Get('revenue')
-  async getRevenueStatistics(@Query('timeFrame') timeFrame: 'day' | 'week' | 'month' | 'year' = 'month') {
-    return this.statisticsService.getRevenueStatistics(timeFrame);
+  async getRevenueStatistics(
+    @Query() query: GetRevenueQueryDto,
+  ): Promise<ApiResponse<RevenueStatisticItem[]>> {
+    return this.statisticsService.getRevenueStatistics(query);
   }
 
   @Get('movies')
-  async getMoviePerformance() {
-    return this.statisticsService.getMoviePerformance();
+  async getMoviePerformance(
+    @Query() query: GetMoviePerformanceQueryDto,
+  ): Promise<ApiResponse<MoviePerformanceItem[]>> {
+    return this.statisticsService.getMoviePerformance(query);
   }
 
   @Get('summary')
-  async getSummary() {
+  async getSummary(): Promise<ApiResponse<DashboardSummaryData>> {
     return this.statisticsService.getSummary();
   }
 }

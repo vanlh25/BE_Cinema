@@ -1,19 +1,23 @@
-import { Injectable, HttpStatus } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Cinema } from './entities/cinema.entity';
-import { Room } from './entities/room.entity';
-import { Seat } from './entities/seat.entity';
-import { RoomTypeConfig } from './entities/room-type-config.entity';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { CustomException } from '../../core/exceptions/custom.exception';
+import { HOME_CACHE_KEY } from '../home/home.service';
+import { RedisService } from '../redis/redis.service';
+import { Showtime } from '../showtime/entities/showtime.entity';
+import { Ticket } from '../ticket/entities/ticket.entity';
 import {
   CreateCinemaDto,
-  UpdateCinemaDto,
   GetCinemasQueryDto,
+  UpdateCinemaDto,
 } from './dto/cinema.dto';
 import { CreateRoomDto, UpdateRoomDto } from './dto/room.dto';
 import { GenerateSeatsDto } from './dto/seat.dto';
-import { ApiResponse } from '../../core/dto/ApiResponse.dto';
-import { CustomException } from '../../core/exceptions/custom.exception';
+import { Cinema } from './entities/cinema.entity';
+import { RoomTypeConfig } from './entities/room-type-config.entity';
+import { Room } from './entities/room.entity';
+import { Seat } from './entities/seat.entity';
 import {
   ECinemaStatus,
   ERoomStatus,
@@ -21,8 +25,32 @@ import {
   ESeatStatus,
 } from './enums/cinema.enum';
 
-type ClientRoomType = 'standard' | 'vip' | 'imax' | 'couple';
-type ClientSeatStatus = 'available' | 'booked' | 'selected';
+export type ClientRoomType = 'standard' | 'vip' | 'imax' | 'couple';
+export type ClientSeatStatus = 'available' | 'booked' | 'selected';
+
+export interface IRoomSeatItem {
+  seatId: number;
+  row: string;
+  column: number;
+  status: Exclude<ClientSeatStatus, 'selected'>;
+  isCouple: boolean;
+}
+
+export interface IRoomDetailResponse {
+  id: number;
+  cinemaId: number;
+  name: string;
+  totalSeats: number;
+  status: ERoomStatus;
+  roomType: ClientRoomType;
+  rows: number;
+  columns: number;
+  isCouple: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+  cinema?: Cinema;
+  seats: IRoomSeatItem[];
+}
 
 @Injectable()
 export class CinemaService {
@@ -35,22 +63,23 @@ export class CinemaService {
     private readonly seatRepository: Repository<Seat>,
     @InjectRepository(RoomTypeConfig)
     private readonly roomTypeConfigRepository: Repository<RoomTypeConfig>,
+    @InjectRepository(Showtime)
+    private readonly showtimeRepository: Repository<Showtime>,
+    @InjectRepository(Ticket)
+    private readonly ticketRepository: Repository<Ticket>,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
+    private readonly redisService: RedisService,
   ) {}
 
-  // NEW: chuẩn hóa roomType trả về cho FE theo lowercase
   private toClientRoomType(roomType: ERoomType): ClientRoomType {
     return roomType.toLowerCase() as ClientRoomType;
   }
 
-  // NEW: map seat status cho API room detail
   private mapRoomSeatStatus(seat: Seat): Exclude<ClientSeatStatus, 'selected'> {
-    if (seat.status === ESeatStatus.MAINTENANCE) {
-      return 'booked';
-    }
-    return 'available';
+    return seat.status === ESeatStatus.MAINTENANCE ? 'booked' : 'available';
   }
 
-  // NEW: luôn đọc cấu hình ghế cố định theo roomType
   private async getRoomTypeConfigOrThrow(
     roomType: ERoomType,
   ): Promise<RoomTypeConfig> {
@@ -62,43 +91,67 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'ROOM_TYPE_CONFIG_NOT_FOUND',
-        `Chua cau hinh ghe cho loai phong ${roomType}`,
+        `Chưa cấu hình sơ đồ ghế cho loại phòng ${roomType}`,
       );
     }
 
     return config;
   }
 
-  // NEW: tạo lại toàn bộ seat theo rows/columns đã cố định của room
-  private async generateSeatsByFixedConfig(room: Room): Promise<Seat[]> {
-    await this.seatRepository.delete({ roomId: room.id });
+  /**
+   * Tạo lại toàn bộ sơ đồ ghế cố định của phòng trong PostgreSQL Transaction.
+   */
+  private async generateSeatsWithManager(
+    manager: EntityManager,
+    room: Room,
+  ): Promise<Seat[]> {
+    await manager.delete(Seat, { roomId: room.id });
 
     const seats: Seat[] = [];
     for (let r = 0; r < room.rows; r++) {
-      const rowLabel = String.fromCharCode(65 + r); // A, B, C...
+      const rowLabel = String.fromCharCode(65 + r);
       for (let c = 1; c <= room.columns; c++) {
-        const seat = this.seatRepository.create({
-          roomId: room.id,
-          row: rowLabel,
-          number: c,
-          label: `${rowLabel}${c}`,
-          status: ESeatStatus.EMPTY,
-        });
-        seats.push(seat);
+        seats.push(
+          manager.create(Seat, {
+            roomId: room.id,
+            row: rowLabel,
+            number: c,
+            label: `${rowLabel}${c}`,
+            status: ESeatStatus.EMPTY,
+          }),
+        );
       }
     }
 
-    const savedSeats = await this.seatRepository.save(seats);
-
+    const savedSeats = await manager.save(Seat, seats);
     if (room.totalSeats !== savedSeats.length) {
       room.totalSeats = savedSeats.length;
-      await this.roomRepository.save(room);
+      await manager.save(Room, room);
     }
 
     return savedSeats;
   }
 
-  // —— CINEMA CRUD ——————————————————————————————————————————————
+  private async assertRoomSeatsSafeToReset(roomId: number): Promise<void> {
+    const [showtimeCount, ticketCount] = await Promise.all([
+      this.showtimeRepository.count({ where: { roomId } }),
+      this.ticketRepository
+        .createQueryBuilder('ticket')
+        .innerJoin('ticket.seat', 'seat')
+        .where('seat.roomId = :roomId', { roomId })
+        .getCount(),
+    ]);
+
+    if (showtimeCount > 0 || ticketCount > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'ROOM_IN_USE',
+        'Không thể xóa hoặc tạo lại sơ đồ ghế vì phòng đã có suất chiếu hoặc vé phát sinh',
+      );
+    }
+  }
+
+  // ─── CINEMA CRUD ──────────────────────────────────────────────────────
 
   async createCinema(dto: CreateCinemaDto): Promise<ApiResponse<Cinema>> {
     const normalizedName = dto.name.trim();
@@ -108,9 +161,9 @@ export class CinemaService {
       .getOne();
     if (existing) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
+        HttpStatus.CONFLICT,
         'CINEMA_NAME_EXISTS',
-        'Ten rap da ton tai',
+        'Tên rạp chiếu đã tồn tại',
       );
     }
 
@@ -123,36 +176,35 @@ export class CinemaService {
       status: dto.status || ECinemaStatus.ACTIVE,
     });
     const saved = await this.cinemaRepository.save(cinema);
-    return new ApiResponse(true, 'Tao rap chieu phim thanh cong', saved);
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Tạo rạp chiếu phim thành công', saved);
   }
 
   async getAllCinemas(
     query: GetCinemasQueryDto,
   ): Promise<ApiResponse<Cinema[]>> {
-    const page = query.page ?? 1;
-    const pageSize = query.pageSize ?? 10;
+    const { page, pageSize } = query;
     const skip = (page - 1) * pageSize;
     const builder = this.cinemaRepository.createQueryBuilder('cinema');
 
-    // Dùng ILIKE của PostgreSQL để lọc không phân biệt chữ hoa/thường
     if (query.name) {
-      builder.andWhere('cinema.name ILIKE :name', {
-        name: `%${query.name.trim()}%`,
+      builder.andWhere(`cinema.name ILIKE :name ESCAPE '\\'`, {
+        name: `%${this.escapeLikePattern(query.name.trim())}%`,
       });
     }
     if (query.address) {
-      builder.andWhere('cinema.address ILIKE :address', {
-        address: `%${query.address.trim()}%`,
+      builder.andWhere(`cinema.address ILIKE :address ESCAPE '\\'`, {
+        address: `%${this.escapeLikePattern(query.address.trim())}%`,
       });
     }
     if (query.phone) {
-      builder.andWhere('cinema.phone ILIKE :phone', {
-        phone: `%${query.phone.trim()}%`,
+      builder.andWhere(`cinema.phone ILIKE :phone ESCAPE '\\'`, {
+        phone: `%${this.escapeLikePattern(query.phone.trim())}%`,
       });
     }
     if (query.email) {
-      builder.andWhere('cinema.email ILIKE :email', {
-        email: `%${query.email.trim()}%`,
+      builder.andWhere(`cinema.email ILIKE :email ESCAPE '\\'`, {
+        email: `%${this.escapeLikePattern(query.email.trim())}%`,
       });
     }
 
@@ -163,18 +215,12 @@ export class CinemaService {
       .getManyAndCount();
 
     const totalPages = Math.ceil(totalItems / pageSize);
-    const response = new ApiResponse(
-      true,
-      'Lay danh sach rap thanh cong',
-      cinemas,
-    );
-    response.pagination = {
-      page: Number(page),
-      pageSize: Number(pageSize),
+    return new ApiResponse(true, 'Lấy danh sách rạp thành công', cinemas, {
+      page,
+      pageSize,
       totalItems,
       totalPages,
-    };
-    return response;
+    });
   }
 
   async getCinemaById(id: number): Promise<ApiResponse<Cinema>> {
@@ -186,10 +232,10 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'CINEMA_NOT_FOUND',
-        'Khong tim thay rap chieu phim',
+        'Không tìm thấy rạp chiếu phim',
       );
     }
-    return new ApiResponse(true, 'Lay thong tin rap thanh cong', cinema);
+    return new ApiResponse(true, 'Lấy thông tin rạp thành công', cinema);
   }
 
   async updateCinema(
@@ -201,7 +247,7 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'CINEMA_NOT_FOUND',
-        'Khong tim thay rap chieu phim',
+        'Không tìm thấy rạp chiếu phim',
       );
     }
 
@@ -214,9 +260,9 @@ export class CinemaService {
         .getOne();
       if (existing) {
         throw new CustomException(
-          HttpStatus.BAD_REQUEST,
+          HttpStatus.CONFLICT,
           'CINEMA_NAME_EXISTS',
-          'Ten rap da ton tai',
+          'Tên rạp chiếu đã tồn tại',
         );
       }
       cinema.name = normalizedName;
@@ -228,7 +274,8 @@ export class CinemaService {
     if (dto.status !== undefined) cinema.status = dto.status;
 
     const updated = await this.cinemaRepository.save(cinema);
-    return new ApiResponse(true, 'Cap nhat rap thanh cong', updated);
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Cập nhật rạp chiếu thành công', updated);
   }
 
   async deleteCinema(id: number): Promise<ApiResponse<null>> {
@@ -237,14 +284,27 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'CINEMA_NOT_FOUND',
-        'Khong tim thay rap chieu phim',
+        'Không tìm thấy rạp chiếu phim',
       );
     }
+
+    const roomCount = await this.roomRepository.count({
+      where: { cinemaId: id },
+    });
+    if (roomCount > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'CINEMA_HAS_ROOMS',
+        'Không thể xóa rạp khi vẫn còn phòng chiếu trực thuộc',
+      );
+    }
+
     await this.cinemaRepository.remove(cinema);
-    return new ApiResponse(true, 'Xoa rap thanh cong');
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Xóa rạp chiếu thành công', null);
   }
 
-  // —— ROOM CRUD ——————————————————————————————————————————————
+  // ─── ROOM CRUD ────────────────────────────────────────────────────────
 
   async createRoom(
     cinemaId: number,
@@ -257,30 +317,31 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'CINEMA_NOT_FOUND',
-        'Khong tim thay rap chieu phim',
+        'Không tìm thấy rạp chiếu phim',
       );
     }
 
-    // NEW: lấy cấu hình cứng theo roomType, không nhận totalSeats từ client
     const roomTypeConfig = await this.getRoomTypeConfigOrThrow(dto.roomType);
 
-    const room = this.roomRepository.create({
-      cinemaId,
-      name: dto.name.trim(),
-      roomType: dto.roomType,
-      status: dto.status ?? ERoomStatus.ACTIVE,
-      rows: roomTypeConfig.rows,
-      columns: roomTypeConfig.columns,
-      totalSeats: roomTypeConfig.totalSeats,
-      isCouple: roomTypeConfig.isCouple,
+    // Bọc tạo phòng + sinh sơ đồ ghế trong 1 PostgreSQL Transaction để không bị phòng rỗng ghế khi lỗi
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const room = manager.create(Room, {
+        cinemaId,
+        name: dto.name.trim(),
+        roomType: dto.roomType,
+        status: dto.status ?? ERoomStatus.ACTIVE,
+        rows: roomTypeConfig.rows,
+        columns: roomTypeConfig.columns,
+        totalSeats: roomTypeConfig.totalSeats,
+        isCouple: roomTypeConfig.isCouple,
+      });
+      const createdRoom = await manager.save(Room, room);
+      await this.generateSeatsWithManager(manager, createdRoom);
+      return createdRoom;
     });
 
-    const saved = await this.roomRepository.save(room);
-
-    // NEW: tự generate ghế ngay sau khi tạo phòng
-    await this.generateSeatsByFixedConfig(saved);
-
-    return new ApiResponse(true, 'Tao phong chieu thanh cong', saved);
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Tạo phòng chiếu thành công', saved);
   }
 
   async getRoomsByCinemaId(cinemaId: number): Promise<ApiResponse<Room[]>> {
@@ -291,17 +352,19 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'CINEMA_NOT_FOUND',
-        'Khong tim thay rap chieu phim',
+        'Không tìm thấy rạp chiếu phim',
       );
     }
     const rooms = await this.roomRepository.find({
       where: { cinemaId },
       order: { id: 'ASC' },
     });
-    return new ApiResponse(true, 'Lay danh sach phong chieu thanh cong', rooms);
+    return new ApiResponse(true, 'Lấy danh sách phòng chiếu thành công', rooms);
   }
 
-  async getRoomById(roomId: number): Promise<ApiResponse<any>> {
+  async getRoomById(
+    roomId: number,
+  ): Promise<ApiResponse<IRoomDetailResponse>> {
     const room = await this.roomRepository.findOne({
       where: { id: roomId },
       relations: ['cinema', 'seats'],
@@ -310,12 +373,11 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'ROOM_NOT_FOUND',
-        'Khong tim thay phong chieu',
+        'Không tìm thấy phòng chiếu',
       );
     }
 
-    // NEW: format dữ liệu đúng contract FE yêu cầu
-    const seats = (room.seats ?? [])
+    const seats: IRoomSeatItem[] = (room.seats ?? [])
       .sort((a, b) => a.row.localeCompare(b.row) || a.number - b.number)
       .map((seat) => ({
         seatId: seat.id,
@@ -325,19 +387,21 @@ export class CinemaService {
         isCouple: room.isCouple,
       }));
 
-    const responseData = {
-      ...room,
+    return new ApiResponse(true, 'Lấy thông tin phòng chiếu thành công', {
+      id: room.id,
+      cinemaId: room.cinemaId,
+      name: room.name,
+      totalSeats: room.totalSeats,
+      status: room.status,
       roomType: this.toClientRoomType(room.roomType),
       rows: room.rows,
       columns: room.columns,
+      isCouple: room.isCouple,
+      createdAt: room.createdAt,
+      updatedAt: room.updatedAt,
+      cinema: room.cinema,
       seats,
-    };
-
-    return new ApiResponse(
-      true,
-      'Lay thong tin phong chieu thanh cong',
-      responseData,
-    );
+    });
   }
 
   async updateRoom(
@@ -349,7 +413,7 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'ROOM_NOT_FOUND',
-        'Khong tim thay phong chieu',
+        'Không tìm thấy phòng chiếu',
       );
     }
 
@@ -357,9 +421,8 @@ export class CinemaService {
     if (dto.status !== undefined) room.status = dto.status;
 
     let needRegenerateSeats = false;
-
-    // NEW: nếu đổi roomType thì cập nhật lại cấu hình cố định
     if (dto.roomType && dto.roomType !== room.roomType) {
+      await this.assertRoomSeatsSafeToReset(roomId);
       const config = await this.getRoomTypeConfigOrThrow(dto.roomType);
       room.roomType = dto.roomType;
       room.rows = config.rows;
@@ -369,14 +432,16 @@ export class CinemaService {
       needRegenerateSeats = true;
     }
 
-    const updated = await this.roomRepository.save(room);
+    const updated = await this.dataSource.transaction(async (manager) => {
+      const savedRoom = await manager.save(Room, room);
+      if (needRegenerateSeats) {
+        await this.generateSeatsWithManager(manager, savedRoom);
+      }
+      return savedRoom;
+    });
 
-    // NEW: regenerate seat layout theo roomType mới
-    if (needRegenerateSeats) {
-      await this.generateSeatsByFixedConfig(updated);
-    }
-
-    return new ApiResponse(true, 'Cap nhat phong chieu thanh cong', updated);
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Cập nhật phòng chiếu thành công', updated);
   }
 
   async deleteRoom(roomId: number): Promise<ApiResponse<null>> {
@@ -385,14 +450,22 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'ROOM_NOT_FOUND',
-        'Khong tim thay phong chieu',
+        'Không tìm thấy phòng chiếu',
       );
     }
-    await this.roomRepository.remove(room);
-    return new ApiResponse(true, 'Xoa phong chieu thanh cong');
+
+    await this.assertRoomSeatsSafeToReset(roomId);
+
+    await this.dataSource.transaction(async (manager) => {
+      await manager.delete(Seat, { roomId });
+      await manager.remove(Room, room);
+    });
+
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Xóa phòng chiếu thành công', null);
   }
 
-  // —— SEAT OPERATIONS —————————————————————————————————————————
+  // ─── SEAT OPERATIONS ──────────────────────────────────────────────────
 
   async generateSeats(
     roomId: number,
@@ -403,24 +476,28 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'ROOM_NOT_FOUND',
-        'Khong tim thay phong chieu',
+        'Không tìm thấy phòng chiếu',
       );
     }
 
-    // NEW: luôn ép layout theo roomType config, bỏ qua input rows/columns của client
+    await this.assertRoomSeatsSafeToReset(roomId);
+
     if (!room.rows || !room.columns) {
       const config = await this.getRoomTypeConfigOrThrow(room.roomType);
       room.rows = config.rows;
       room.columns = config.columns;
       room.totalSeats = config.totalSeats;
       room.isCouple = config.isCouple;
-      await this.roomRepository.save(room);
     }
 
-    const savedSeats = await this.generateSeatsByFixedConfig(room);
+    const savedSeats = await this.dataSource.transaction(async (manager) => {
+      await manager.save(Room, room);
+      return this.generateSeatsWithManager(manager, room);
+    });
+
     return new ApiResponse(
       true,
-      `Tao ${savedSeats.length} ghe thanh cong`,
+      `Tạo ${savedSeats.length} ghế thành công`,
       savedSeats,
     );
   }
@@ -431,13 +508,25 @@ export class CinemaService {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
         'ROOM_NOT_FOUND',
-        'Khong tim thay phong chieu',
+        'Không tìm thấy phòng chiếu',
       );
     }
     const seats = await this.seatRepository.find({
       where: { roomId },
       order: { row: 'ASC', number: 'ASC' },
     });
-    return new ApiResponse(true, 'Lay danh sach ghe thanh cong', seats);
+    return new ApiResponse(true, 'Lấy danh sách ghế thành công', seats);
+  }
+
+  private escapeLikePattern(value: string): string {
+    return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+  }
+
+  private async invalidateHomeCache(): Promise<void> {
+    try {
+      await this.redisService.del(HOME_CACHE_KEY);
+    } catch {
+      // Bỏ qua nếu Redis tạm gián đoạn
+    }
   }
 }

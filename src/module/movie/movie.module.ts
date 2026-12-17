@@ -1,13 +1,17 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { CloudinaryModule } from '../cloudinary/cloudinary.module';
+import { Promotion } from '../promotion/entities/promotion.entity';
+import { Showtime } from '../showtime/entities/showtime.entity';
 import { Movie } from './entities/movie.entity';
 import { MovieController } from './movie.controller';
 import { MovieService } from './movie.service';
-import { AuthModule } from '../auth/auth.module';
-import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Movie]), AuthModule, CloudinaryModule],
+  imports: [
+    TypeOrmModule.forFeature([Movie, Showtime, Promotion]),
+    CloudinaryModule,
+  ],
   controllers: [MovieController],
   providers: [MovieService],
 })

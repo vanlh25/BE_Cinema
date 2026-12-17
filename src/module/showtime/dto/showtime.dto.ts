@@ -1,80 +1,141 @@
-import { IsNumber, IsNotEmpty, IsOptional, IsEnum, IsDateString, IsArray, IsString } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsDateString,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  Matches,
+  Min,
+} from 'class-validator';
+import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { EMovieFormat } from '../../movie/enums/movie.enum';
 import { EShowtimeStatus } from '../enums/EShowTimeStatus.enum';
 
+export const MAX_BULK_TIME_SLOTS = 20;
+const TIME_SLOT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export class GetShowtimesQueryDto extends PaginationQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  movieId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  cinemaId?: number;
+
+  @IsOptional()
+  @IsEnum(EShowtimeStatus)
+  status?: EShowtimeStatus;
+
+  @IsOptional()
+  @IsDateString()
+  date?: string;
+}
+
+export class GetCinemaShowtimesQueryDto {
+  @IsOptional()
+  @IsDateString()
+  fromDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  toDate?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === 'true' || value === true,
+  )
+  @IsBoolean()
+  includePast?: boolean;
+}
+
 export class CreateShowtimeDto {
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt()
+  @Min(1)
   movieId: number;
 
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt()
+  @Min(1)
   roomId: number;
 
   @IsDateString()
   @IsNotEmpty()
   publicStartTime: string;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   preShowMinutes?: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   postMovieBufferMinutes?: number;
 
   @IsEnum(EMovieFormat)
   @IsNotEmpty()
   format: EMovieFormat;
 
-  @IsEnum(EShowtimeStatus)
   @IsOptional()
+  @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
 }
 
 export class UpdateShowtimeDto {
-  @IsDateString()
   @IsOptional()
+  @IsDateString()
   publicStartTime?: string;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   preShowMinutes?: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   postMovieBufferMinutes?: number;
 
-  @IsEnum(EMovieFormat)
   @IsOptional()
+  @IsEnum(EMovieFormat)
   format?: EMovieFormat;
 
-  @IsEnum(EShowtimeStatus)
   @IsOptional()
+  @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
 }
 
 export class BulkCreateShowtimeDto {
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt()
+  @Min(1)
   movieId: number;
 
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt()
+  @Min(1)
   cinemaId: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
   primaryRoomId?: number;
 
   @IsDateString()
@@ -85,26 +146,35 @@ export class BulkCreateShowtimeDto {
   @IsNotEmpty()
   endDate: string;
 
-  @IsArray()
-  @IsString({ each: true })
-  @IsNotEmpty()
-  timeSlots: string[]; // VD: ["08:00", "15:00", "20:00"]
+  @IsArray({ message: 'Danh sách khung giờ phải là mảng' })
+  @ArrayMinSize(1, { message: 'Vui lòng cung cấp ít nhất 1 khung giờ' })
+  @ArrayMaxSize(MAX_BULK_TIME_SLOTS, {
+    message: `Chỉ được tạo tối đa ${MAX_BULK_TIME_SLOTS} khung giờ mỗi ngày`,
+  })
+  @ArrayUnique({ message: 'Danh sách khung giờ không được trùng lặp' })
+  @Matches(TIME_SLOT_REGEX, {
+    each: true,
+    message: 'Khung giờ phải đúng định dạng HH:mm (ví dụ 09:30, 20:00)',
+  })
+  timeSlots: string[];
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   preShowMinutes?: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   postMovieBufferMinutes?: number;
 
   @IsEnum(EMovieFormat)
   @IsNotEmpty()
   format: EMovieFormat;
 
-  @IsEnum(EShowtimeStatus)
   @IsOptional()
+  @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
 }

@@ -1,15 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Booking } from '../booking/entities/booking.entity';
+import { Movie } from '../movie/entities/movie.entity';
 import { Promotion } from './entities/promotion.entity';
-import { PromotionService } from './promotion.service';
 import { PromotionController } from './promotion.controller';
-import { AuthModule } from '../auth/auth.module';
+import { PromotionService } from './promotion.service';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Promotion]),
-    AuthModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Promotion, Movie, Booking])],
   controllers: [PromotionController],
   providers: [PromotionService],
   exports: [PromotionService],

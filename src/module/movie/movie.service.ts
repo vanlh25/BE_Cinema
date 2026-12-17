@@ -1,36 +1,77 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { CreateMovieRequestDto, UpdateMovieRequestDto } from './dto/movie.dto';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Movie } from './entities/movie.entity';
-import { FindOptionsOrder, FindOptionsWhere, In, Repository } from 'typeorm';
-import { EMovieStatus } from './enums/movie.enum';
+import { Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { CustomException } from '../../core/exceptions/custom.exception';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { HOME_CACHE_KEY } from '../home/home.service';
+import { Promotion } from '../promotion/entities/promotion.entity';
+import { RedisService } from '../redis/redis.service';
+import { Showtime } from '../showtime/entities/showtime.entity';
+import {
+  CreateMovieRequestDto,
+  GetMoviesQueryDto,
+  UpdateMovieRequestDto,
+} from './dto/movie.dto';
+import { Movie } from './entities/movie.entity';
+import { EMovieStatus } from './enums/movie.enum';
+
+export interface IMovieListItemResponse {
+  id: number;
+  name: string;
+  imageUrl: string;
+  posterUrl: string;
+  releaseDate: Date;
+  genre: string;
+  director: string;
+  cast: string;
+  language: string;
+  ageLimit: number;
+  durationMinutes: number;
+  description: string;
+  trailerUrl: string;
+  status: EMovieStatus;
+}
+
+const ALLOWED_MOVIE_SORT_COLUMNS: Record<string, string> = {
+  id: 'movie.id',
+  title: 'movie.title',
+  name: 'movie.title',
+  releaseDate: 'movie.releaseDate',
+  durationMinutes: 'movie.durationMinutes',
+  duration: 'movie.durationMinutes',
+  createdAt: 'movie.createdAt',
+};
 
 @Injectable()
 export class MovieService {
   constructor(
     @InjectRepository(Movie)
     private readonly movieRepository: Repository<Movie>,
+    @InjectRepository(Showtime)
+    private readonly showtimeRepository: Repository<Showtime>,
+    @InjectRepository(Promotion)
+    private readonly promotionRepository: Repository<Promotion>,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly redisService: RedisService,
   ) {}
 
   async createMovie(
     request: CreateMovieRequestDto,
     poster?: Express.Multer.File,
-  ) {
+  ): Promise<ApiResponse<Movie>> {
     const posterUrl = await this.resolvePosterUrl(request, poster);
 
     const newMovie = this.movieRepository.create({
-      title: request.name,
+      title: request.name.trim(),
       description: request.description,
-      status: request.status as EMovieStatus,
+      status: request.status ?? EMovieStatus.COMING_SOON,
       posterUrl,
       trailerUrl: request.trailerUrl,
       durationMinutes: request.duration,
       releaseDate: request.releaseDate,
       screeningEndDate: request.screeningEndDate ?? null,
-      genre: request.genre,
+      genre: request.genre.trim(),
       director: request.director,
       cast: request.actors ? request.actors.join(', ') : '',
       language: request.language,
@@ -38,6 +79,7 @@ export class MovieService {
     });
 
     const savedMovie = await this.movieRepository.save(newMovie);
+    await this.invalidateHomeCache();
     return new ApiResponse(true, 'Tạo phim mới thành công', savedMovie);
   }
 
@@ -45,83 +87,128 @@ export class MovieService {
     id: number,
     request: UpdateMovieRequestDto,
     poster?: Express.Multer.File,
-  ) {
+  ): Promise<ApiResponse<Movie>> {
     const movie = await this.movieRepository.findOne({ where: { id } });
     if (!movie) {
-      throw new NotFoundException('Không tìm thấy phim');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'MOVIE_NOT_FOUND',
+        'Không tìm thấy phim',
+      );
     }
 
-    const posterUrl = await this.resolvePosterUrl(request, poster, movie.posterUrl);
+    const posterUrl = await this.resolvePosterUrl(
+      request,
+      poster,
+      movie.posterUrl,
+    );
 
-    const updatedMovie = Object.assign(movie, {
-      title: request.name ?? movie.title,
-      description: request.description ?? movie.description,
-      status: request.status ? (request.status as EMovieStatus) : movie.status,
-      posterUrl,
-      trailerUrl: request.trailerUrl ?? movie.trailerUrl,
-      durationMinutes: request.duration ?? movie.durationMinutes,
-      releaseDate: request.releaseDate ?? movie.releaseDate,
-      screeningEndDate: request.screeningEndDate !== undefined ? request.screeningEndDate : movie.screeningEndDate,
-      genre: request.genre ?? movie.genre,
-      director: request.director ?? movie.director,
-      cast: request.actors ? request.actors.join(', ') : movie.cast,
-      language: request.language ?? movie.language,
-      ageLimit: request.ageLimit ?? movie.ageLimit,
-    });
+    if (request.name !== undefined) movie.title = request.name.trim();
+    if (request.description !== undefined) movie.description = request.description;
+    if (request.status !== undefined) movie.status = request.status;
+    if (posterUrl !== undefined) movie.posterUrl = posterUrl;
+    if (request.trailerUrl !== undefined) movie.trailerUrl = request.trailerUrl;
+    if (request.duration !== undefined) movie.durationMinutes = request.duration;
+    if (request.releaseDate !== undefined) {
+      movie.releaseDate = request.releaseDate;
+    }
+    if (request.screeningEndDate !== undefined) {
+      movie.screeningEndDate = request.screeningEndDate;
+    }
+    if (request.genre !== undefined) movie.genre = request.genre.trim();
+    if (request.director !== undefined) movie.director = request.director;
+    if (request.actors !== undefined) movie.cast = request.actors.join(', ');
+    if (request.language !== undefined) movie.language = request.language;
+    if (request.ageLimit !== undefined) movie.ageLimit = request.ageLimit;
 
-    await this.movieRepository.save(updatedMovie);
-
+    const updatedMovie = await this.movieRepository.save(movie);
+    await this.invalidateHomeCache();
     return new ApiResponse(true, 'Cập nhật phim thành công', updatedMovie);
   }
 
-  async deleteMovie(id: number) {
+  async deleteMovie(id: number): Promise<ApiResponse<null>> {
     const movie = await this.movieRepository.findOne({ where: { id } });
     if (!movie) {
-      throw new NotFoundException('Không tìm thấy phim');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'MOVIE_NOT_FOUND',
+        'Không tìm thấy phim',
+      );
+    }
+
+    // Kiểm tra khóa ngoại trước khi xóa để trả thông điệp nghiệp vụ rõ ràng thay vì 500 PG
+    const [showtimeCount, promotionCount] = await Promise.all([
+      this.showtimeRepository.count({ where: { movieId: id } }),
+      this.promotionRepository.count({ where: { movieId: id } }),
+    ]);
+
+    if (showtimeCount > 0 || promotionCount > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'MOVIE_IN_USE',
+        'Không thể xóa phim đang có suất chiếu hoặc chương trình khuyến mãi gắn liền',
+      );
     }
 
     await this.movieRepository.remove(movie);
-    return new ApiResponse(true, 'Xóa phim thành công');
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Xóa phim thành công', null);
   }
 
-  async getMovie(id: number) {
+  async getMovie(id: number): Promise<ApiResponse<Movie>> {
     const movie = await this.movieRepository.findOne({ where: { id } });
     if (!movie) {
-      throw new NotFoundException('Không tìm thấy phim');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'MOVIE_NOT_FOUND',
+        'Không tìm thấy phim',
+      );
     }
-
     return new ApiResponse(true, 'Lấy thông tin phim thành công', movie);
   }
 
+  /**
+   * Lấy danh sách phim có phân trang, whitelist cột sắp xếp và lọc theo thể loại/trạng thái/từ khóa.
+   */
   async getAllMovies(
-    page: number,
-    pageSize: number,
-    sortBy: string,
-    genres: string[],
-  ) {
+    query: GetMoviesQueryDto,
+  ): Promise<ApiResponse<IMovieListItemResponse[]>> {
+    const { page, pageSize, sortBy, genres, status, search } = query;
     const skip = (page - 1) * pageSize;
 
-    let where: FindOptionsWhere<Movie> = {};
+    // Whitelist cột sắp xếp để chống lỗi EntityPropertyNotFoundError khi truyền tên cột bất kỳ
+    const sortColumn =
+      (sortBy ? ALLOWED_MOVIE_SORT_COLUMNS[sortBy] : undefined) ?? 'movie.id';
+
+    const qb = this.movieRepository
+      .createQueryBuilder('movie')
+      .orderBy(sortColumn, 'DESC')
+      .addOrderBy('movie.id', 'DESC')
+      .skip(skip)
+      .take(pageSize);
 
     if (genres && genres.length > 0) {
-      where.genre = In(genres);
+      qb.andWhere('movie.genre IN (:...genres)', { genres });
     }
 
-    let order: FindOptionsOrder<Movie> = {};
-    if (sortBy) {
-      order[sortBy] = 'DESC';
+    if (status) {
+      qb.andWhere('movie.status = :status', { status });
     }
 
-    const [movies, totalItems] = await this.movieRepository.findAndCount({
-      where,
-      skip,
-      take: pageSize,
-      order,
-    });
+    if (search && search.trim().length > 0) {
+      const escapedSearch = search
+        .trim()
+        .replace(/[\\%_]/g, (char) => `\\${char}`);
+      qb.andWhere(
+        `(movie.title ILIKE :search ESCAPE '\\' OR movie.director ILIKE :search ESCAPE '\\' OR movie.cast ILIKE :search ESCAPE '\\')`,
+        { search: `%${escapedSearch}%` },
+      );
+    }
 
+    const [movies, totalItems] = await qb.getManyAndCount();
     const totalPages = Math.ceil(totalItems / pageSize);
 
-    const formattedMovies = movies.map((movie) => ({
+    const formattedMovies: IMovieListItemResponse[] = movies.map((movie) => ({
       id: movie.id,
       name: movie.title,
       imageUrl: movie.posterUrl,
@@ -138,19 +225,12 @@ export class MovieService {
       status: movie.status,
     }));
 
-    const response = new ApiResponse(
+    return new ApiResponse(
       true,
       'Lấy danh sách phim thành công',
       formattedMovies,
+      { page, pageSize, totalItems, totalPages },
     );
-    response.pagination = {
-      page: Number(page),
-      pageSize: Number(pageSize),
-      totalItems,
-      totalPages,
-    };
-
-    return response;
   }
 
   private async resolvePosterUrl(
@@ -162,14 +242,16 @@ export class MovieService {
       const uploaded = await this.cloudinaryService.uploadImage(poster);
       return uploaded.secure_url;
     }
-
+    if (request.posterUrl) return request.posterUrl;
     if (request.imageUrl) return request.imageUrl;
-
-    const requestWithPoster = request as UpdateMovieRequestDto & {
-      posterUrl?: string;
-    };
-    if (requestWithPoster.posterUrl) return requestWithPoster.posterUrl;
-
     return currentPosterUrl;
+  }
+
+  private async invalidateHomeCache(): Promise<void> {
+    try {
+      await this.redisService.del(HOME_CACHE_KEY);
+    } catch {
+      // Bỏ qua nếu Redis tạm gián đoạn vì dữ liệu DB đã lưu thành công
+    }
   }
 }
