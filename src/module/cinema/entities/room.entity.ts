@@ -7,6 +7,7 @@ import {
   JoinColumn,
   CreateDateColumn,
   UpdateDateColumn,
+  Index,
 } from 'typeorm';
 import { ERoomType, ERoomStatus } from '../enums/cinema.enum';
 import { Cinema } from './cinema.entity';
@@ -18,6 +19,7 @@ export class Room {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column()
   cinemaId: number;
 
@@ -42,13 +44,14 @@ export class Room {
   @Column({ type: 'enum', enum: ERoomType })
   roomType: ERoomType;
 
+  @Index()
   @Column({ type: 'enum', enum: ERoomStatus })
   status: ERoomStatus;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
   @ManyToOne(() => Cinema, (cinema) => cinema.rooms)

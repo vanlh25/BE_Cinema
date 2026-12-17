@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, UpdateDateColumn, CreateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, UpdateDateColumn, CreateDateColumn, Index } from 'typeorm';
 import { EPaymentChannel, EPaymentMethod, EPaymentStatus } from '../enums/payment.enum';
 import { Booking } from '../../booking/entities/booking.entity';
 
@@ -19,24 +19,27 @@ export class Payment {
   @Column()
   amount: number;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
+  @Index()
   @Column({ nullable: true })
   transactionCode: string;
 
+  @Index()
   @Column({ type: 'enum', enum: EPaymentStatus, default: EPaymentStatus.PENDING })
   status: EPaymentStatus;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
   paymentDate: Date;
 
   @Column({ nullable: true, length: 2048 })
   payUrl: string;
 
+  @Index()
   @Column({ nullable: true })
   gatewayOrderId: string;
 

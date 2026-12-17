@@ -10,6 +10,7 @@ import { join } from 'path';
 
 // Infrastructure Modules
 import { RedisModule } from './module/redis/redis.module';
+import { DatabaseModule } from './database/database.module';
 
 // Feature Modules
 import { AuthModule } from './module/auth/auth.module';
@@ -46,14 +47,15 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        type: 'mysql',
+        type: 'postgres',
         host: config.get<string>('DB_HOST'),
-        port: config.get<number>('DB_PORT'),
+        port: Number(config.get<string>('DB_PORT')) || 5432,
         username: config.get<string>('DB_USER'),
         password: config.get<string>('DB_PASS'),
         database: config.get<string>('DB_NAME'),
         autoLoadEntities: true,
-        synchronize: true,
+        // Mặc định tắt synchronize để quản lý schema an toàn qua PostgreSQL migrations
+        synchronize: config.get<string>('DB_SYNCHRONIZE') === 'true',
         migrationsRun: true,
         migrations: [
           join(__dirname, 'migrations/*.js'),
@@ -62,6 +64,7 @@ import { StatisticsModule } from './module/statistics/statistics.module';
       }),
     }),
 
+    DatabaseModule,
     RedisModule,
 
     AuthModule,

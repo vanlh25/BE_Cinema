@@ -1,19 +1,21 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
 import { ENotificationType } from '../enums/notification.enum';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('notifications')
+@Index(['userId', 'isRead'])
 export class Notification {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column()
   userId: number;
 
   @Column()
   subject: string;
 
-  @Column()
+  @Column({ type: 'text' })
   content: string;
 
   @Column({ type: 'enum', enum: ENotificationType })
@@ -25,16 +27,17 @@ export class Notification {
   @Column({ default: false })
   isSent: boolean;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
   sentAt: Date;
 
   @Column({ default: false })
   isRead: boolean;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
   readAt: Date;
 
-  @CreateDateColumn({ type: 'timestamp' })
+  @Index()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @ManyToOne(() => User, (user) => user.notifications)

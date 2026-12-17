@@ -1,8 +1,8 @@
 {
-  "name": "be-qlda",
+  "name": "be-cinema",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Cinema Booking & Online Ticket Check-in Backend API",
+  "main": "dist/main.js",
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
@@ -13,20 +13,24 @@
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest --config jest.config.json",
     "test:watch": "jest --config jest.config.json --watch",
-    "test:cov": "jest --config jest.config.json --coverage"
+    "test:cov": "jest --config jest.config.json --coverage",
+    "typeorm": "ts-node --transpile-only ./node_modules/typeorm/cli.js -d src/database/data-source.ts",
+    "migration:run": "npm run typeorm -- migration:run",
+    "migration:revert": "npm run typeorm -- migration:revert",
+    "migration:generate": "npm run typeorm -- migration:generate"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tad0025/BE-QLDA.git"
+    "url": "git+https://github.com/vanlh25/BE_Cinema.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/tad0025/BE-QLDA/issues"
+    "url": "https://github.com/vanlh25/BE_Cinema/issues"
   },
-  "homepage": "https://github.com/tad0025/BE-QLDA#readme",
+  "homepage": "https://github.com/vanlh25/BE_Cinema#readme",
   "dependencies": {
     "@nestjs-modules/mailer": "^2.3.5",
     "@nestjs/cache-manager": "^3.1.2",
@@ -50,10 +54,10 @@
     "date-fns": "^4.2.1",
     "ioredis": "^5.10.1",
     "multer": "^2.1.1",
-    "mysql2": "^3.22.3",
     "nodemailer": "^8.0.7",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
@@ -62,16 +66,19 @@
     "typeorm": "^0.3.29"
   },
   "devDependencies": {
+    "@nestjs/cli": "^12.0.15",
     "@nestjs/testing": "^11.1.26",
     "@types/bcrypt": "^6.0.0",
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
     "@types/multer": "^2.1.0",
     "@types/nodemailer": "^8.0.0",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "@types/streamifier": "^0.1.2",
     "jest": "^30.4.2",
     "ts-jest": "^29.4.11",
+    "ts-node": "^10.9.2",
     "typescript": "5.9"
   }
 }

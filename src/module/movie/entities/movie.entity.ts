@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 import { EMovieStatus } from '../enums/movie.enum';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Promotion } from '../../promotion/entities/promotion.entity';
@@ -11,6 +11,7 @@ export class Movie {
   @Column()
   title: string;
 
+  @Index()
   @Column()
   genre: string;
 
@@ -23,16 +24,17 @@ export class Movie {
   @Column({ nullable: true })
   cast: string;
 
+  @Index()
   @Column({ type: 'date', nullable: true })
   releaseDate: Date;
 
   @Column({ type: 'date', nullable: true })
   screeningEndDate: Date;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
   @Column({ type: 'text', nullable: true })
@@ -50,6 +52,7 @@ export class Movie {
   @Column({ nullable: true })
   trailerUrl: string;
 
+  @Index()
   @Column({ type: 'enum', enum: EMovieStatus })
   status: EMovieStatus;
 

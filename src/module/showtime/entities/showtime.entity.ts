@@ -1,34 +1,39 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Unique, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Unique, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 import { EMovieFormat } from '../../movie/enums/movie.enum';
 import { Movie } from '../../movie/entities/movie.entity';
 import { Room } from '../../cinema/entities/room.entity';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { EShowtimeStatus } from '../enums/EShowTimeStatus.enum';
-import { Ticket } from 'src/module/ticket/entities/ticket.entity';
+import { Ticket } from '../../ticket/entities/ticket.entity';
 
 @Entity('showtimes')
 @Unique(['roomId', 'publicStartTime'])
+@Index(['movieId', 'publicStartTime'])
+@Index(['roomId', 'status'])
 export class Showtime {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column()
   movieId: number;
 
+  @Index()
   @Column()
   roomId: number;
 
-  @Column({ type: 'timestamp' })
+  @Index()
+  @Column({ type: 'timestamptz' })
   publicStartTime: Date;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   movieStartTime: Date;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   movieEndTime: Date;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   roomReleaseTime: Date;
 
   @Column({ type: 'integer' })
@@ -40,13 +45,14 @@ export class Showtime {
   @Column({ type: 'enum', enum: EMovieFormat })
   format: EMovieFormat;
 
+  @Index()
   @Column({ type: 'enum', enum: EShowtimeStatus })
   status: EShowtimeStatus;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
   @ManyToOne(() => Movie, (movie) => movie.showtimes)

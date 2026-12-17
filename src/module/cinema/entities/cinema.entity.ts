@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 import { Room } from './room.entity';
 import { ECinemaStatus } from '../enums/cinema.enum';
 
@@ -16,13 +16,14 @@ export class Cinema {
   @Column({ nullable: true })
   phone: string;
 
+  @Index()
   @Column({ type: 'enum', enum: ECinemaStatus })
   status: ECinemaStatus;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
   @Column({ nullable: true })

@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, Index } from 'typeorm';
 import { EUserRole, EUserStatus } from '../enums/user.enum';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
@@ -18,6 +18,7 @@ export class User {
   @Column({ nullable: true })
   gender: string;
 
+  @Index()
   @Column({ nullable: true })
   phone: string;
 
@@ -27,16 +28,18 @@ export class User {
   @Column({ select: false })
   password: string;
 
+  @Index()
   @Column({ type: 'enum', enum: EUserRole })
   role: EUserRole;
 
+  @Index()
   @Column({ type: 'enum', enum: EUserStatus, default: EUserStatus.ACTIVE })
   status: EUserStatus;
 
   @Column({ default: 0 })
   loyaltyPoints: number;
 
-  @CreateDateColumn({ type: 'timestamp' })
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @Column({ default: 0 })

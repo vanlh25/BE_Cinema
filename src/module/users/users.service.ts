@@ -126,9 +126,11 @@ export class UsersService {
     if (!keyword || keyword.trim() === '') {
       return new ApiResponse(true, 'Kết quả rỗng', []);
     }
+    const normalizedKeyword = keyword.trim();
+    // Dùng ILIKE trên PostgreSQL để tìm kiếm không phân biệt hoa/thường
     const qb = this.userRepository.createQueryBuilder('user');
-    qb.where('user.email LIKE :keyword', { keyword: `%${keyword}%` })
-      .orWhere('user.phone LIKE :keyword', { keyword: `%${keyword}%` })
+    qb.where('user.email ILIKE :keyword', { keyword: `%${normalizedKeyword}%` })
+      .orWhere('user.phone ILIKE :keyword', { keyword: `%${normalizedKeyword}%` })
       .take(10);
     const users = await qb.getMany();
     return new ApiResponse(true, 'Tìm kiếm thành công', users);

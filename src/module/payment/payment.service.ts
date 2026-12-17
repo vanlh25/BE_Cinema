@@ -503,9 +503,9 @@ export class PaymentService {
     await queryRunner.startTransaction();
 
     try {
+      // Khóa riêng bảng bookings trước để tránh lỗi PostgreSQL: FOR UPDATE không dùng chung với LEFT JOIN
       const lockedBooking = await queryRunner.manager.findOne(Booking, {
         where: { id: booking.id },
-        relations: ['payment'],
         lock: { mode: 'pessimistic_write' },
       });
 
@@ -518,19 +518,27 @@ export class PaymentService {
         return;
       }
 
+      // Nạp riêng bản ghi thanh toán hiện có trong cùng transaction
+      const existingPayment = await queryRunner.manager.findOne(Payment, {
+        where: { bookingId: booking.id },
+      });
+
       const bookingConcessions = await queryRunner.manager.find(BookingConcession, {
         where: { bookingId: booking.id },
       });
 
       for (const item of bookingConcessions) {
-        if (item.quantity <= 0) continue;
+        const decrementQty = Math.floor(Number(item.quantity));
+        if (decrementQty <= 0) continue;
 
+        // Quote tên cột camelCase "stockQuantity" và truyền tham số hóa để tương thích tuyệt đối PostgreSQL
         await queryRunner.manager
           .createQueryBuilder()
           .update(ConcessionProduct)
           .set({
-            stockQuantity: () => `GREATEST(stockQuantity - ${Number(item.quantity)}, 0)`,
+            stockQuantity: () => 'GREATEST("stockQuantity" - :decrementQty, 0)',
           })
+          .setParameter('decrementQty', decrementQty)
           .where('id = :productId', { productId: item.productId })
           .execute();
       }
@@ -542,8 +550,8 @@ export class PaymentService {
 
       // Update payment
       const transCode = `TXN-${transactionCode}-${Date.now().toString(36).toUpperCase()}`;
-      if (lockedBooking.payment) {
-        await queryRunner.manager.update(Payment, { id: lockedBooking.payment.id }, {
+      if (existingPayment) {
+        await queryRunner.manager.update(Payment, { id: existingPayment.id }, {
           status: EPaymentStatus.SUCCESS,
           method,
           transactionCode: transCode,

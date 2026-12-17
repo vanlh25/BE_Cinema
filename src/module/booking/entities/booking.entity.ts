@@ -7,6 +7,7 @@ import {
   OneToOne,
   JoinColumn,
   CreateDateColumn,
+  Index,
 } from 'typeorm';
 import { EBookingStatus, EBookingSource } from '../enums/booking.enum';
 import { User } from '../../users/entities/user.entity';
@@ -18,19 +19,25 @@ import { Payment } from '../../payment/entities/payment.entity';
 import { SeatHold } from './seat-hold.entity';
 
 @Entity('bookings')
+@Index(['showtimeId', 'status'])
+@Index(['status', 'expiredAt'])
 export class Booking {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column({ nullable: true })
   userId: number;
 
+  @Index()
   @Column({ nullable: true })
   staffId: number;
 
+  @Index()
   @Column()
   showtimeId: number;
 
+  @Index()
   @Column({ nullable: true })
   promotionId: number;
 
@@ -46,16 +53,18 @@ export class Booking {
   @Column({ default: 0 })
   pointsUsed: number;
 
+  @Index()
   @Column({ type: 'enum', enum: EBookingStatus, default: EBookingStatus.PENDING })
   status: EBookingStatus;
 
   @Column({ type: 'enum', enum: EBookingSource })
   source: EBookingSource;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
   expiredAt: Date;
 
-  @CreateDateColumn({ type: 'timestamp' })
+  @Index()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @ManyToOne(() => User, (user) => user.bookings, { nullable: true })
