@@ -29,9 +29,9 @@ export class RoomTypeConfig {
   @Column({ type: 'boolean', default: false })
   isCouple: boolean;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 }

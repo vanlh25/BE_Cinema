@@ -1,28 +1,34 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Unique } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Unique, Index } from 'typeorm';
 import { Booking } from '../../booking/entities/booking.entity';
 import { Seat } from '../../cinema/entities/seat.entity';
 import { TicketPrice } from './ticket-price.entity';
-import { Showtime } from 'src/module/showtime/entities/showtime.entity';
+import { Showtime } from '../../showtime/entities/showtime.entity';
 import { ETicketStatus } from '../enums/ticket.enum';
 
 @Entity('tickets')
 @Unique(['showtimeId', 'seatId'])
+@Index(['showtimeId', 'status'])
 export class Ticket {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column()
   bookingId: number;
 
+  @Index()
   @Column()
   seatId: number;
 
+  @Index()
   @Column()
   ticketPriceId: number;
 
+  @Index()
   @Column()
   showtimeId: number;
 
+  @Index()
   @Column({ nullable: true })
   qrCode: string;
 
@@ -32,13 +38,14 @@ export class Ticket {
   @Column({ default: false })
   isCheckedIn: boolean;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
   checkedInAt: Date;
 
+  @Index()
   @Column({ type: 'enum', enum: ETicketStatus, default: ETicketStatus.ACTIVE })
   status: ETicketStatus;
 
-  @CreateDateColumn({ type: 'timestamp' })
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @ManyToOne(() => Booking, (booking) => booking.tickets)

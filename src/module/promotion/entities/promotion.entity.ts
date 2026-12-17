@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Index } from 'typeorm';
 import { EDiscountType } from '../enums/promotion.enum';
 import { Movie } from '../../movie/entities/movie.entity';
 import { Booking } from '../../booking/entities/booking.entity';
@@ -20,6 +20,7 @@ export class Promotion {
   @Column()
   discountValue: number;
 
+  @Index()
   @Column({ nullable: true })
   movieId: number;
 
@@ -35,6 +36,7 @@ export class Promotion {
   @Column({ default: 0 })
   usedCount: number;
 
+  @Index()
   @Column({ default: true })
   isActive: boolean;
 

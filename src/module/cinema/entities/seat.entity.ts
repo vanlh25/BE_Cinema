@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Unique } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Unique, Index } from 'typeorm';
 import { Room } from './room.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { Ticket } from '../../ticket/entities/ticket.entity';
@@ -10,6 +10,7 @@ export class Seat {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column()
   roomId: number;
 

@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, Unique } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, Unique, Index } from 'typeorm';
 import { ESeatHoldStatus } from '../enums/booking.enum';
 import { Booking } from './booking.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
@@ -7,28 +7,34 @@ import { User } from '../../users/entities/user.entity';
 
 @Entity('seat_holds')
 @Unique(['showtimeId', 'seatId'])
+@Index(['showtimeId', 'status'])
 export class SeatHold {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @Column({ nullable: true })
   bookingId: number;
 
+  @Index()
   @Column()
   showtimeId: number;
 
+  @Index()
   @Column()
   seatId: number;
 
+  @Index()
   @Column()
   userId: number;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   heldAt: Date;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   expiredAt: Date;
 
+  @Index()
   @Column({ type: 'enum', enum: ESeatHoldStatus, default: ESeatHoldStatus.HOLDING })
   status: ESeatHoldStatus;
 
