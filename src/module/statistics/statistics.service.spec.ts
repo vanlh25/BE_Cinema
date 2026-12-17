@@ -1,27 +1,30 @@
 import { HttpStatus } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { CustomException } from '../../core/exceptions/custom.exception';
 import { Booking } from '../booking/entities/booking.entity';
 import { Cinema } from '../cinema/entities/cinema.entity';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
-import { CustomException } from '../../core/exceptions/custom.exception';
 import { StatisticsService } from './statistics.service';
 
 interface MockQueryBuilder {
   select: jest.Mock;
   addSelect: jest.Mock;
   leftJoin: jest.Mock;
-  leftJoinAndSelect: jest.Mock;
+  innerJoin: jest.Mock;
   where: jest.Mock;
+  andWhere: jest.Mock;
   groupBy: jest.Mock;
   addGroupBy: jest.Mock;
   orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
+  offset: jest.Mock;
+  limit: jest.Mock;
   getRawMany: jest.Mock;
   getRawOne: jest.Mock;
-  getMany: jest.Mock;
 }
 
 const createMockQueryBuilder = (): MockQueryBuilder => {
@@ -29,24 +32,31 @@ const createMockQueryBuilder = (): MockQueryBuilder => {
     select: jest.fn(),
     addSelect: jest.fn(),
     leftJoin: jest.fn(),
-    leftJoinAndSelect: jest.fn(),
+    innerJoin: jest.fn(),
     where: jest.fn(),
+    andWhere: jest.fn(),
     groupBy: jest.fn(),
     addGroupBy: jest.fn(),
     orderBy: jest.fn(),
+    addOrderBy: jest.fn(),
+    offset: jest.fn(),
+    limit: jest.fn(),
     getRawMany: jest.fn(),
     getRawOne: jest.fn(),
-    getMany: jest.fn(),
   };
 
   qb.select.mockReturnValue(qb);
   qb.addSelect.mockReturnValue(qb);
   qb.leftJoin.mockReturnValue(qb);
-  qb.leftJoinAndSelect.mockReturnValue(qb);
+  qb.innerJoin.mockReturnValue(qb);
   qb.where.mockReturnValue(qb);
+  qb.andWhere.mockReturnValue(qb);
   qb.groupBy.mockReturnValue(qb);
   qb.addGroupBy.mockReturnValue(qb);
   qb.orderBy.mockReturnValue(qb);
+  qb.addOrderBy.mockReturnValue(qb);
+  qb.offset.mockReturnValue(qb);
+  qb.limit.mockReturnValue(qb);
 
   return qb;
 };
@@ -135,17 +145,28 @@ describe('StatisticsService (PostgreSQL)', () => {
   });
 
   describe('getMoviePerformance', () => {
-    it('trả mảng rỗng và không gọi query showtimes nếu chưa có phim', async () => {
+    it('trả mảng rỗng kèm pagination và không gọi query showtimes nếu chưa có phim', async () => {
+      mockMovieRepo.count.mockResolvedValue(0);
       movieQb.getRawMany.mockResolvedValue([]);
 
-      const result = await service.getMoviePerformance();
+      const result = await service.getMoviePerformance({
+        page: 1,
+        pageSize: 10,
+      });
 
       expect(result.success).toBe(true);
       expect(result.data).toEqual([]);
+      expect(result.pagination).toEqual({
+        page: 1,
+        pageSize: 10,
+        totalItems: 0,
+        totalPages: 0,
+      });
       expect(mockShowtimeRepo.createQueryBuilder).not.toHaveBeenCalled();
     });
 
-    it('tính tỷ lệ lấp đầy bằng 1 batch query showtimes (chống N+1)', async () => {
+    it('tính tỷ lệ lấp đầy bằng 1 query SQL SUM(room.totalSeats) GROUP BY movieId', async () => {
+      mockMovieRepo.count.mockResolvedValue(1);
       movieQb.getRawMany.mockResolvedValue([
         {
           id: 1,
@@ -155,12 +176,14 @@ describe('StatisticsService (PostgreSQL)', () => {
           revenue: '4000000',
         },
       ]);
-      showtimeQb.getMany.mockResolvedValue([
-        { movieId: 1, room: { totalSeats: 80 } },
-        { movieId: 1, room: { totalSeats: 80 } },
+      showtimeQb.getRawMany.mockResolvedValue([
+        { movieId: 1, totalCapacity: '160' },
       ]);
 
-      const result = await service.getMoviePerformance();
+      const result = await service.getMoviePerformance({
+        page: 1,
+        pageSize: 10,
+      });
 
       expect(result.success).toBe(true);
       expect(result.data).toEqual([
@@ -194,7 +217,9 @@ describe('StatisticsService (PostgreSQL)', () => {
         activeMovies: 5,
       });
       expect(mockMovieRepo.count).toHaveBeenCalledWith({
-        where: { status: expect.objectContaining({ _value: [EMovieStatus.NOW_SHOWING] }) },
+        where: {
+          status: expect.objectContaining({ _value: [EMovieStatus.NOW_SHOWING] }),
+        },
       });
     });
   });

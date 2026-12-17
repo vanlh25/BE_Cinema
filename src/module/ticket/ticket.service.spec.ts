@@ -1,0 +1,249 @@
+import { HttpStatus } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { EntityManager } from 'typeorm';
+import { CustomException } from '../../core/exceptions/custom.exception';
+import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import { Booking } from '../booking/entities/booking.entity';
+import { EBookingStatus } from '../booking/enums/booking.enum';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+import { EUserRole, EUserStatus } from '../users/enums/user.enum';
+import { TicketPrice } from './entities/ticket-price.entity';
+import { Ticket } from './entities/ticket.entity';
+import { ETicketStatus } from './enums/ticket.enum';
+import { TicketService } from './ticket.service';
+
+describe('TicketService (Online Check-in & IDOR)', () => {
+  let service: TicketService;
+  let ticketRepoMock: {
+    findOne: jest.Mock;
+    find: jest.Mock;
+    count: jest.Mock;
+    createQueryBuilder: jest.Mock;
+  };
+  let ticketPriceRepoMock: {
+    findOne: jest.Mock;
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    remove: jest.Mock;
+  };
+  let bookingRepoMock: { findOne: jest.Mock };
+  let eventEmitterMock: { emit: jest.Mock };
+  let txManagerMock: {
+    findOne: jest.Mock;
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
+
+  const customerUser: IAuthenticatedUser = {
+    id: 10,
+    email: 'user10@example.com',
+    fullName: 'Khách 10',
+    role: EUserRole.CUSTOMER,
+    status: EUserStatus.ACTIVE,
+    loyaltyPoints: 0,
+  };
+
+  const otherCustomer: IAuthenticatedUser = {
+    id: 20,
+    email: 'user20@example.com',
+    fullName: 'Khách 20',
+    role: EUserRole.CUSTOMER,
+    status: EUserStatus.ACTIVE,
+    loyaltyPoints: 0,
+  };
+
+  beforeEach(async () => {
+    ticketRepoMock = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+      count: jest.fn(),
+      createQueryBuilder: jest.fn(),
+    };
+    ticketPriceRepoMock = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+      create: jest.fn((d: unknown) => d),
+      save: jest.fn((d: unknown) => Promise.resolve(d)),
+      remove: jest.fn(),
+    };
+    bookingRepoMock = { findOne: jest.fn() };
+    eventEmitterMock = { emit: jest.fn() };
+
+    txManagerMock = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+      create: jest.fn((_e: unknown, d: unknown) => d),
+      save: jest.fn((_e: unknown, d: unknown) => Promise.resolve(d)),
+    };
+
+    const dataSourceMock = {
+      transaction: jest.fn(async (cb: (m: EntityManager) => Promise<unknown>) =>
+        cb(txManagerMock as unknown as EntityManager),
+      ),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        TicketService,
+        { provide: getRepositoryToken(TicketPrice), useValue: ticketPriceRepoMock },
+        { provide: getRepositoryToken(Ticket), useValue: ticketRepoMock },
+        { provide: getRepositoryToken(Booking), useValue: bookingRepoMock },
+        { provide: getDataSourceToken(), useValue: dataSourceMock },
+        { provide: EventEmitter2, useValue: eventEmitterMock },
+      ],
+    }).compile();
+
+    service = module.get<TicketService>(TicketService);
+  });
+
+  describe('checkInByQrCode', () => {
+    it('chặn khi nhân viên quét nhầm mã đơn BK- thay vì mã vé TKT-', async () => {
+      await expect(service.checkInByQrCode('BK-12345', 99)).rejects.toMatchObject(
+        { status: HttpStatus.BAD_REQUEST },
+      );
+    });
+
+    it('chặn quét trùng (409) khi vé đã được check-in trước đó', async () => {
+      txManagerMock.findOne.mockResolvedValueOnce({
+        id: 1,
+        qrCode: 'TKT-AAA',
+        isCheckedIn: true,
+        checkedInAt: new Date(),
+        status: ETicketStatus.USED,
+      });
+
+      await expect(
+        service.checkInByQrCode('TKT-AAA', 99),
+      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+    });
+
+    it('chặn soát vé nếu mở quá sớm hơn 60 phút trước giờ chiếu', async () => {
+      const threeHoursLater = new Date(Date.now() + 3 * 60 * 60 * 1000);
+      txManagerMock.findOne
+        .mockResolvedValueOnce({
+          id: 2,
+          bookingId: 10,
+          showtimeId: 5,
+          qrCode: 'TKT-EARLY',
+          isCheckedIn: false,
+          status: ETicketStatus.ACTIVE,
+        })
+        .mockResolvedValueOnce({ id: 10, status: EBookingStatus.PAID })
+        .mockResolvedValueOnce({
+          id: 5,
+          status: EShowtimeStatus.SCHEDULED,
+          publicStartTime: threeHoursLater,
+          movieEndTime: new Date(threeHoursLater.getTime() + 2 * 3600 * 1000),
+          room: { cinemaId: 1, name: 'Phòng 1', cinema: { name: 'Rạp A' } },
+        });
+
+      await expect(
+        service.checkInByQrCode('TKT-EARLY', 99),
+      ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
+    });
+
+    it('chặn soát vé khi nhân viên quét nhầm vé của rạp khác', async () => {
+      const inTwentyMinutes = new Date(Date.now() + 20 * 60 * 1000);
+      txManagerMock.findOne
+        .mockResolvedValueOnce({
+          id: 3,
+          bookingId: 11,
+          showtimeId: 6,
+          qrCode: 'TKT-CINEMA',
+          isCheckedIn: false,
+          status: ETicketStatus.ACTIVE,
+        })
+        .mockResolvedValueOnce({ id: 11, status: EBookingStatus.PAID })
+        .mockResolvedValueOnce({
+          id: 6,
+          status: EShowtimeStatus.SCHEDULED,
+          publicStartTime: inTwentyMinutes,
+          movieEndTime: new Date(inTwentyMinutes.getTime() + 2 * 3600 * 1000),
+          room: { cinemaId: 2, name: 'Phòng 2', cinema: { name: 'Rạp B' } },
+        });
+
+      await expect(
+        service.checkInByQrCode('TKT-CINEMA', 99, { cinemaId: 1 }),
+      ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
+    });
+
+    it('soát vé thành công trong khung giờ hợp lệ: chuyển USED, lưu checkedInByStaffId và gửi thông báo', async () => {
+      const inFifteenMinutes = new Date(Date.now() + 15 * 60 * 1000);
+      const lockedTicket = {
+        id: 4,
+        bookingId: 12,
+        showtimeId: 7,
+        qrCode: 'TKT-VALID01',
+        isCheckedIn: false,
+        checkedInAt: null as Date | null,
+        checkedInByStaffId: null as number | null,
+        status: ETicketStatus.ACTIVE,
+      };
+
+      txManagerMock.findOne
+        .mockResolvedValueOnce(lockedTicket)
+        .mockResolvedValueOnce({ id: 12, userId: 10, status: EBookingStatus.PAID })
+        .mockResolvedValueOnce({
+          id: 7,
+          status: EShowtimeStatus.SCHEDULED,
+          publicStartTime: inFifteenMinutes,
+          movieEndTime: new Date(inFifteenMinutes.getTime() + 2 * 3600 * 1000),
+          room: { cinemaId: 1, name: 'Phòng 1', cinema: { name: 'Rạp A' } },
+          movie: { title: 'Dune 2' },
+        });
+
+      ticketRepoMock.findOne.mockResolvedValue({
+        ...lockedTicket,
+        isCheckedIn: true,
+        status: ETicketStatus.USED,
+        checkedInByStaffId: 99,
+        booking: { id: 12, userId: 10 },
+        showtime: { movie: { title: 'Dune 2' }, room: { name: 'Phòng 1' } },
+      });
+
+      const res = await service.checkInByQrCode('TKT-VALID01', 99, {
+        cinemaId: 1,
+      });
+
+      expect(res.success).toBe(true);
+      expect(lockedTicket.isCheckedIn).toBe(true);
+      expect(lockedTicket.status).toBe(ETicketStatus.USED);
+      expect(lockedTicket.checkedInByStaffId).toBe(99);
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'notification.create',
+        expect.objectContaining({ userId: 10 }),
+      );
+    });
+  });
+
+  describe('Chống IDOR & Idempotent Ticket Generation', () => {
+    it('chặn khách hàng khác xem danh sách vé của đơn không thuộc sở hữu (403)', async () => {
+      bookingRepoMock.findOne.mockResolvedValue({
+        id: 50,
+        userId: customerUser.id,
+        staffId: null,
+      });
+
+      await expect(
+        service.getTicketsByBooking(50, otherCustomer),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+    });
+
+    it('generateTicketsWithManager trả lại vé hiện có (idempotent) nếu đơn đã từng xuất vé', async () => {
+      const existing = [{ id: 1, qrCode: 'TKT-EXISTING' }] as Ticket[];
+      txManagerMock.find.mockResolvedValueOnce(existing);
+
+      const result = await service.generateTicketsWithManager(
+        txManagerMock as unknown as EntityManager,
+        { id: 50, showtimeId: 7 } as Booking,
+      );
+
+      expect(result).toBe(existing);
+      expect(txManagerMock.save).not.toHaveBeenCalled();
+    });
+  });
+});
