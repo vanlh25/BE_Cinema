@@ -134,24 +134,25 @@ export class CinemaService {
     const skip = (page - 1) * pageSize;
     const builder = this.cinemaRepository.createQueryBuilder('cinema');
 
+    // Dùng ILIKE của PostgreSQL để lọc không phân biệt chữ hoa/thường
     if (query.name) {
-      builder.andWhere('LOWER(cinema.name) LIKE :name', {
-        name: `%${query.name.toLowerCase()}%`,
+      builder.andWhere('cinema.name ILIKE :name', {
+        name: `%${query.name.trim()}%`,
       });
     }
     if (query.address) {
-      builder.andWhere('LOWER(cinema.address) LIKE :address', {
-        address: `%${query.address.toLowerCase()}%`,
+      builder.andWhere('cinema.address ILIKE :address', {
+        address: `%${query.address.trim()}%`,
       });
     }
     if (query.phone) {
-      builder.andWhere('cinema.phone LIKE :phone', {
-        phone: `%${query.phone}%`,
+      builder.andWhere('cinema.phone ILIKE :phone', {
+        phone: `%${query.phone.trim()}%`,
       });
     }
     if (query.email) {
-      builder.andWhere('LOWER(cinema.email) LIKE :email', {
-        email: `%${query.email.toLowerCase()}%`,
+      builder.andWhere('cinema.email ILIKE :email', {
+        email: `%${query.email.trim()}%`,
       });
     }
 
