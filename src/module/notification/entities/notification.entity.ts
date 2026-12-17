@@ -4,6 +4,7 @@ import { User } from '../../users/entities/user.entity';
 
 @Entity('notifications')
 @Index(['userId', 'isRead'])
+@Index(['userId', 'createdAt'])
 export class Notification {
   @PrimaryGeneratedColumn()
   id: number;
@@ -21,20 +22,20 @@ export class Notification {
   @Column({ type: 'enum', enum: ENotificationType })
   type: ENotificationType;
 
-  @Column({ nullable: true })
-  link: string;
+  @Column({ type: 'varchar', nullable: true })
+  link: string | null;
 
   @Column({ default: false })
   isSent: boolean;
 
   @Column({ type: 'timestamptz', nullable: true })
-  sentAt: Date;
+  sentAt: Date | null;
 
   @Column({ default: false })
   isRead: boolean;
 
   @Column({ type: 'timestamptz', nullable: true })
-  readAt: Date;
+  readAt: Date | null;
 
   @Index()
   @CreateDateColumn({ type: 'timestamptz' })

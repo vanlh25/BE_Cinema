@@ -4,6 +4,7 @@ import { Seat } from '../../cinema/entities/seat.entity';
 import { TicketPrice } from './ticket-price.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { ETicketStatus } from '../enums/ticket.enum';
+import { User } from '../../users/entities/user.entity';
 
 @Entity('tickets')
 @Unique(['showtimeId', 'seatId'])
@@ -28,9 +29,8 @@ export class Ticket {
   @Column()
   showtimeId: number;
 
-  @Index()
-  @Column({ nullable: true })
-  qrCode: string;
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  qrCode: string | null;
 
   @Column()
   price: number;
@@ -39,7 +39,11 @@ export class Ticket {
   isCheckedIn: boolean;
 
   @Column({ type: 'timestamptz', nullable: true })
-  checkedInAt: Date;
+  checkedInAt: Date | null;
+
+  @Index()
+  @Column({ type: 'integer', nullable: true })
+  checkedInByStaffId: number | null;
 
   @Index()
   @Column({ type: 'enum', enum: ETicketStatus, default: ETicketStatus.ACTIVE })
@@ -63,4 +67,8 @@ export class Ticket {
   @ManyToOne(() => Showtime, (showtime) => showtime.tickets)
   @JoinColumn({ name: 'showtimeId' })
   showtime: Showtime;
+
+  @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'checkedInByStaffId' })
+  checkedInByStaff: User | null;
 }
