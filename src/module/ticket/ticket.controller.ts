@@ -1,79 +1,156 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
   Body,
-  Param,
-  ParseIntPipe,
-  UseGuards,
+  Controller,
+  Delete,
+  Get,
   HttpCode,
   HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
-import { TicketService } from './ticket.service';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
+import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
+import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
+import { Roles } from '../../core/security/roles/roles.decorator';
+import { RolesGuard } from '../../core/security/roles/roles.guard';
+import { EUserRole } from '../users/enums/user.enum';
 import {
+  CheckInTicketDto,
+  GetCheckInHistoryQueryDto,
+} from './dto/ticket-checkin.dto';
+import {
+  BulkCreateTicketPriceDto,
   CreateTicketPriceDto,
   UpdateTicketPriceDto,
-  BulkCreateTicketPriceDto,
 } from './dto/ticket-price.dto';
-import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import { RolesGuard } from '../../core/security/roles/roles.guard';
-import { Roles } from '../../core/security/roles/roles.decorator';
-import { EUserRole } from '../users/enums/user.enum';
+import { TicketPrice } from './entities/ticket-price.entity';
+import { Ticket } from './entities/ticket.entity';
+import {
+  ICheckInHistoryResponse,
+  ITicketLookupResponse,
+  TicketService,
+} from './ticket.service';
 
 @Controller('tickets')
 export class TicketController {
   constructor(private readonly ticketService: TicketService) {}
 
-  // ─── TICKET PRICE ─────────────────────────────────────────────────────
+  // ─── TICKET PRICE (CHỈ ADMIN CẤU HÌNH) ────────────────────────────────
 
   @Post('prices')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async createTicketPrice(@Body() dto: CreateTicketPriceDto) {
+  async createTicketPrice(
+    @Body() dto: CreateTicketPriceDto,
+  ): Promise<ApiResponse<TicketPrice>> {
     return this.ticketService.createTicketPrice(dto);
   }
 
   @Post('prices/bulk')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async bulkCreateTicketPrices(@Body() dto: BulkCreateTicketPriceDto) {
+  async bulkCreateTicketPrices(
+    @Body() dto: BulkCreateTicketPriceDto,
+  ): Promise<ApiResponse<TicketPrice[]>> {
     return this.ticketService.bulkCreateTicketPrices(dto);
   }
 
   @Get('prices')
   @HttpCode(HttpStatus.OK)
-  async getTicketPrices() {
+  async getTicketPrices(): Promise<ApiResponse<TicketPrice[]>> {
     return this.ticketService.getTicketPrices();
+  }
+
+  @Put('prices/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async updateTicketPrice(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateTicketPriceDto,
+  ): Promise<ApiResponse<TicketPrice>> {
+    return this.ticketService.updateTicketPrice(id, dto);
+  }
+
+  @Delete('prices/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async deleteTicketPrice(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<null>> {
+    return this.ticketService.deleteTicketPrice(id);
+  }
+
+  // ─── CUSTOMER & STAFF TICKET ENDPOINTS (ĐẶT TRƯỚC ROUTE :id) ──────────
+
+  @Get('my-tickets')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async getMyTickets(
+    @Req() req: IAuthenticatedRequest,
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponse<Ticket[]>> {
+    return this.ticketService.getMyTickets(req.user.id, query);
+  }
+
+  @Get('booking/:bookingId')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async getTicketsByBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ): Promise<ApiResponse<Ticket[]>> {
+    return this.ticketService.getTicketsByBooking(bookingId, req.user);
+  }
+
+  @Get('lookup/:code')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @HttpCode(HttpStatus.OK)
+  async lookupByCode(
+    @Param('code') code: string,
+  ): Promise<ApiResponse<ITicketLookupResponse>> {
+    return this.ticketService.lookupByCode(code);
+  }
+
+  @Get('checkins')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @HttpCode(HttpStatus.OK)
+  async getCheckInHistory(
+    @Query() query: GetCheckInHistoryQueryDto,
+  ): Promise<ApiResponse<ICheckInHistoryResponse>> {
+    return this.ticketService.getCheckInHistory(query);
   }
 
   @Post(':qrCode/checkin')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
-  async checkInByQrCode(@Param('qrCode') qrCode: string) {
-    return this.ticketService.checkInByQrCode(qrCode);
+  async checkInByQrCode(
+    @Req() req: IAuthenticatedRequest,
+    @Param('qrCode') qrCode: string,
+    @Body() dto?: CheckInTicketDto,
+  ): Promise<ApiResponse<Ticket>> {
+    return this.ticketService.checkInByQrCode(qrCode, req.user.id, dto);
   }
 
-  @Put('prices/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Get(':id')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async updateTicketPrice(
+  async getTicketById(
+    @Req() req: IAuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateTicketPriceDto,
-  ) {
-    return this.ticketService.updateTicketPrice(id, dto);
-  }
-
-  @Delete('prices/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
-  @HttpCode(HttpStatus.OK)
-  async deleteTicketPrice(@Param('id', ParseIntPipe) id: number) {
-    return this.ticketService.deleteTicketPrice(id);
+  ): Promise<ApiResponse<Ticket>> {
+    return this.ticketService.getTicketById(id, req.user);
   }
 }
