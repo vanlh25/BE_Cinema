@@ -1,11 +1,29 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThanOrEqual, In, Not } from 'typeorm';
-import { Showtime } from './entities/showtime.entity';
+import { randomUUID } from 'crypto';
+import { In, LessThanOrEqual, Repository } from 'typeorm';
+import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
-import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
 import { EMovieStatus } from '../movie/enums/movie.enum';
+import { RedisService } from '../redis/redis.service';
+import { Showtime } from './entities/showtime.entity';
+import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+
+const SYNC_LOCK_KEY = 'cron:sync-showtime-statuses';
+const EXPIRE_SCREENING_LOCK_KEY = 'cron:cancel-expired-screenings';
+const CRON_LOCK_TTL_SECONDS = 50;
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+interface IRawMovieIdRow {
+  movieId: string | number;
+}
+
+interface IRawMovieShowtimeStatsRow {
+  movieId: string | number;
+  totalCount: string;
+  pendingCount: string | null;
+}
 
 @Injectable()
 export class ShowtimeSchedulerService {
@@ -14,194 +32,228 @@ export class ShowtimeSchedulerService {
   constructor(
     @InjectRepository(Showtime)
     private readonly showtimeRepository: Repository<Showtime>,
-
     @InjectRepository(Movie)
     private readonly movieRepository: Repository<Movie>,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
-   * Chạy mỗi phút — cập nhật trạng thái suất chiếu theo thời gian thực:
-   *   SCHEDULED  → ACTIVE    : khi đã đến publicStartTime
-   *   ACTIVE     → COMPLETED : khi đã qua roomReleaseTime
-   *
-   * Đồng thời đảm bảo movie COMING_SOON → NOW_SHOWING nếu có bất kỳ
-   * showtime nào đã ACTIVE hoặc COMPLETED (phòng trường hợp scheduler
-   * bị miss lúc showtime chuyển trạng thái).
+   * Chạy mỗi phút (có Redis distributed lock) đồng bộ trạng thái suất chiếu & phim theo thời gian thực.
+   * Khử hoàn toàn N+1 bằng truy vấn batch DISTINCT movieId.
    */
   @Cron(CronExpression.EVERY_MINUTE)
   async syncShowtimeStatuses(): Promise<void> {
+    const lockToken = randomUUID();
+    const hasLock = await this.redisService.acquireLock(
+      SYNC_LOCK_KEY,
+      lockToken,
+      CRON_LOCK_TTL_SECONDS,
+    );
+    if (!hasLock) {
+      return;
+    }
+
     const now = new Date();
+    let didMutateHomeData = false;
 
     try {
-      // 1. SCHEDULED → ACTIVE: publicStartTime đã đến
+      // Bước 1: SCHEDULED -> ACTIVE khi đã đến publicStartTime
       const toActivate = await this.showtimeRepository.find({
         where: {
           status: EShowtimeStatus.SCHEDULED,
           publicStartTime: LessThanOrEqual(now),
         },
+        select: ['id'],
       });
 
       if (toActivate.length > 0) {
         await this.showtimeRepository.update(
-          toActivate.map((s) => s.id),
+          { id: In(toActivate.map((s) => s.id)) },
           { status: EShowtimeStatus.ACTIVE },
         );
-
+        didMutateHomeData = true;
         this.logger.log(
-          `[Scheduler] Activated ${toActivate.length} showtime(s): [${toActivate.map((s) => s.id).join(', ')}]`,
+          `[Scheduler] Activated ${toActivate.length} showtime(s)`,
         );
       }
 
-      // 2. ACTIVE → COMPLETED: roomReleaseTime đã qua
+      // Bước 2: ACTIVE -> COMPLETED khi đã qua roomReleaseTime
       const toComplete = await this.showtimeRepository.find({
         where: {
           status: EShowtimeStatus.ACTIVE,
           roomReleaseTime: LessThanOrEqual(now),
         },
+        select: ['id'],
       });
 
       if (toComplete.length > 0) {
         await this.showtimeRepository.update(
-          toComplete.map((s) => s.id),
+          { id: In(toComplete.map((s) => s.id)) },
           { status: EShowtimeStatus.COMPLETED },
         );
+        didMutateHomeData = true;
         this.logger.log(
-          `[Scheduler] Completed ${toComplete.length} showtime(s): [${toComplete.map((s) => s.id).join(', ')}]`,
+          `[Scheduler] Completed ${toComplete.length} showtime(s)`,
         );
       }
 
-      // 3. COMING_SOON → NOW_SHOWING: Nếu phim có BẤT KỲ showtime nào
-      //    đang ACTIVE hoặc đã COMPLETED → phim phải là NOW_SHOWING.
-      //    (Xử lý edge case: scheduler bị miss, hoặc showtime nhảy thẳng
-      //     SCHEDULED → COMPLETED khi BE restart)
+      // Bước 3: COMING_SOON -> NOW_SHOWING bằng 1 truy vấn batch duy nhất (không N+1)
       const comingSoonMovies = await this.movieRepository.find({
         where: { status: EMovieStatus.COMING_SOON },
+        select: ['id'],
       });
 
       if (comingSoonMovies.length > 0) {
-        const movieIdsToActivate: number[] = [];
+        const comingSoonIds = comingSoonMovies.map((m) => m.id);
+        const startedRows = await this.showtimeRepository
+          .createQueryBuilder('showtime')
+          .select('DISTINCT showtime.movieId', 'movieId')
+          .where('showtime.movieId IN (:...movieIds)', {
+            movieIds: comingSoonIds,
+          })
+          .andWhere('showtime.status IN (:...statuses)', {
+            statuses: [EShowtimeStatus.ACTIVE, EShowtimeStatus.COMPLETED],
+          })
+          .getRawMany<IRawMovieIdRow>();
 
-        for (const movie of comingSoonMovies) {
-          const hasStartedShowtime = await this.showtimeRepository.findOne({
-            where: {
-              movieId: movie.id,
-              status: In([EShowtimeStatus.ACTIVE, EShowtimeStatus.COMPLETED]),
-            },
-          });
-
-          if (hasStartedShowtime) {
-            movieIdsToActivate.push(movie.id);
-          }
-        }
-
+        const movieIdsToActivate = startedRows.map((row) => Number(row.movieId));
         if (movieIdsToActivate.length > 0) {
           await this.movieRepository.update(
             { id: In(movieIdsToActivate) },
             { status: EMovieStatus.NOW_SHOWING },
           );
+          didMutateHomeData = true;
           this.logger.log(
-            `[Scheduler] Movies COMING_SOON → NOW_SHOWING: [${movieIdsToActivate.join(', ')}]`,
+            `[Scheduler] Movies COMING_SOON -> NOW_SHOWING: [${movieIdsToActivate.join(', ')}]`,
           );
         }
       }
+
+      if (didMutateHomeData) {
+        await this.invalidateHomeCache();
+      }
     } catch (error) {
       this.logger.error('[Scheduler] syncShowtimeStatuses failed', error);
+    } finally {
+      await this.redisService.releaseLock(SYNC_LOCK_KEY, lockToken);
     }
   }
 
   /**
-   * Chạy mỗi ngày lúc 00:05 — xử lý phim hết hạn chiếu:
-   *
-   * Case A: screeningEndDate đã qua → huỷ SCHEDULED showtimes + movie STOPPED
-   * Case B: Phim NOW_SHOWING không còn showtime SCHEDULED/ACTIVE nào
-   *         (tất cả đều COMPLETED/CANCELLED) → movie STOPPED
-   *         (kể cả khi screeningEndDate = null)
+   * Chạy lúc 00:05 mỗi ngày (có Redis distributed lock) hủy suất chiếu quá ngày screeningEndDate
+   * và đóng các phim NOW_SHOWING không còn suất chiếu nào bằng 1 query aggregate batch (không N+1).
    */
   @Cron('5 0 * * *')
   async cancelExpiredScreenings(): Promise<void> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const lockToken = randomUUID();
+    const hasLock = await this.redisService.acquireLock(
+      EXPIRE_SCREENING_LOCK_KEY,
+      lockToken,
+      CRON_LOCK_TTL_SECONDS,
+    );
+    if (!hasLock) {
+      return;
+    }
+
+    const todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: VIETNAM_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    let didMutateHomeData = false;
 
     try {
-      // ── Case A: screeningEndDate đã qua ──
+      // Bước 1: Case A - Phim đã vượt quá screeningEndDate theo ngày Việt Nam
       const expiredMovies = await this.movieRepository
         .createQueryBuilder('movie')
+        .select(['movie.id'])
         .where('movie.screeningEndDate IS NOT NULL')
-        .andWhere('movie.screeningEndDate < :today', { today })
+        .andWhere('movie.screeningEndDate < :todayStr', { todayStr })
         .andWhere('movie.status != :stopped', { stopped: EMovieStatus.STOPPED })
         .getMany();
 
       if (expiredMovies.length > 0) {
         const expiredMovieIds = expiredMovies.map((m) => m.id);
 
-        // Huỷ các suất chiếu SCHEDULED (chưa diễn ra)
-        const toCancel = await this.showtimeRepository.find({
-          where: {
+        await this.showtimeRepository.update(
+          {
             movieId: In(expiredMovieIds),
             status: EShowtimeStatus.SCHEDULED,
           },
-        });
-
-        if (toCancel.length > 0) {
-          await this.showtimeRepository.update(
-            toCancel.map((s) => s.id),
-            { status: EShowtimeStatus.CANCELLED },
-          );
-          this.logger.log(
-            `[Scheduler] Cancelled ${toCancel.length} scheduled showtime(s) for expired movies: [${expiredMovieIds.join(', ')}]`,
-          );
-        }
+          { status: EShowtimeStatus.CANCELLED },
+        );
 
         await this.movieRepository.update(
           { id: In(expiredMovieIds) },
           { status: EMovieStatus.STOPPED },
         );
+        didMutateHomeData = true;
         this.logger.log(
-          `[Scheduler] Marked ${expiredMovies.length} movie(s) as STOPPED (screeningEndDate expired): [${expiredMovieIds.join(', ')}]`,
+          `[Scheduler] Stopped expired movies: [${expiredMovieIds.join(', ')}]`,
         );
       }
 
-      // ── Case B: Phim NOW_SHOWING mà tất cả showtime đã kết thúc ──
-      // (không còn showtime SCHEDULED hoặc ACTIVE nào)
+      // Bước 2: Case B - Phim NOW_SHOWING có suất chiếu nhưng không còn suất SCHEDULED/ACTIVE (1 query aggregate)
       const nowShowingMovies = await this.movieRepository.find({
         where: { status: EMovieStatus.NOW_SHOWING },
+        select: ['id'],
       });
 
       if (nowShowingMovies.length > 0) {
-        const movieIdsToStop: number[] = [];
+        const nowShowingIds = nowShowingMovies.map((m) => m.id);
+        const statsRows = await this.showtimeRepository
+          .createQueryBuilder('showtime')
+          .select('showtime.movieId', 'movieId')
+          .addSelect('COUNT(showtime.id)', 'totalCount')
+          .addSelect(
+            `SUM(CASE WHEN showtime.status IN (:...activeStatuses) THEN 1 ELSE 0 END)`,
+            'pendingCount',
+          )
+          .where('showtime.movieId IN (:...movieIds)', {
+            movieIds: nowShowingIds,
+          })
+          .setParameter('activeStatuses', [
+            EShowtimeStatus.SCHEDULED,
+            EShowtimeStatus.ACTIVE,
+          ])
+          .groupBy('showtime.movieId')
+          .getRawMany<IRawMovieShowtimeStatsRow>();
 
-        for (const movie of nowShowingMovies) {
-          // Kiểm tra có còn showtime nào chưa kết thúc
-          const pendingShowtime = await this.showtimeRepository.findOne({
-            where: {
-              movieId: movie.id,
-              status: In([EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE]),
-            },
-          });
-
-          // Kiểm tra phim có ít nhất 1 showtime đã được tạo
-          const hasAnyShowtime = await this.showtimeRepository.findOne({
-            where: { movieId: movie.id },
-          });
-
-          // Nếu có showtime nhưng không còn cái nào pending → phim đã hết lịch
-          if (hasAnyShowtime && !pendingShowtime) {
-            movieIdsToStop.push(movie.id);
-          }
-        }
+        const movieIdsToStop = statsRows
+          .filter(
+            (row) =>
+              Number(row.totalCount) > 0 && (Number(row.pendingCount) || 0) === 0,
+          )
+          .map((row) => Number(row.movieId));
 
         if (movieIdsToStop.length > 0) {
           await this.movieRepository.update(
             { id: In(movieIdsToStop) },
             { status: EMovieStatus.STOPPED },
           );
+          didMutateHomeData = true;
           this.logger.log(
-            `[Scheduler] Marked ${movieIdsToStop.length} movie(s) as STOPPED (all showtimes completed): [${movieIdsToStop.join(', ')}]`,
+            `[Scheduler] Stopped movies with no remaining showtimes: [${movieIdsToStop.join(', ')}]`,
           );
         }
       }
+
+      if (didMutateHomeData) {
+        await this.invalidateHomeCache();
+      }
     } catch (error) {
       this.logger.error('[Scheduler] cancelExpiredScreenings failed', error);
+    } finally {
+      await this.redisService.releaseLock(EXPIRE_SCREENING_LOCK_KEY, lockToken);
+    }
+  }
+
+  private async invalidateHomeCache(): Promise<void> {
+    try {
+      await this.redisService.del(HOME_CACHE_KEY);
+    } catch {
+      // Bỏ qua nếu Redis tạm gián đoạn
     }
   }
 }

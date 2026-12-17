@@ -1,5 +1,13 @@
-import { IsString, IsOptional, IsEnum, IsNotEmpty, IsEmail, Matches, MaxLength, IsNumber, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  IsEmail,
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { ECinemaStatus } from '../enums/cinema.enum';
 
 export class CreateCinemaDto {
@@ -18,7 +26,7 @@ export class CreateCinemaDto {
   @Matches(/^\+?[0-9]{8,15}$/, { message: 'Số điện thoại không hợp lệ' })
   phone?: string;
 
-  @IsEmail()
+  @IsEmail({}, { message: 'Email không hợp lệ' })
   @IsOptional()
   @MaxLength(120)
   email?: string;
@@ -44,7 +52,7 @@ export class UpdateCinemaDto {
   @Matches(/^\+?[0-9]{8,15}$/, { message: 'Số điện thoại không hợp lệ' })
   phone?: string;
 
-  @IsEmail()
+  @IsEmail({}, { message: 'Email không hợp lệ' })
   @IsOptional()
   @MaxLength(120)
   email?: string;
@@ -54,19 +62,7 @@ export class UpdateCinemaDto {
   status?: ECinemaStatus;
 }
 
-export class GetCinemasQueryDto {
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  @Min(1)
-  page?: number = 1;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  @Min(1)
-  pageSize?: number = 10;
-
+export class GetCinemasQueryDto extends PaginationQueryDto {
   @IsString()
   @IsOptional()
   @MaxLength(120)

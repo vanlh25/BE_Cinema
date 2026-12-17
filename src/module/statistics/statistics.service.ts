@@ -1,16 +1,26 @@
-import { Injectable, HttpStatus, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
-import { Booking } from '../booking/entities/booking.entity';
-import { Movie } from '../movie/entities/movie.entity';
-import { Showtime } from '../showtime/entities/showtime.entity';
-import { Ticket } from '../ticket/entities/ticket.entity';
-import { Cinema } from '../cinema/entities/cinema.entity';
+import { In, Not, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import {
+  DEFAULT_PAGE,
+  DEFAULT_PAGE_SIZE,
+} from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
+import { Booking } from '../booking/entities/booking.entity';
 import { EBookingStatus } from '../booking/enums/booking.enum';
+import { Cinema } from '../cinema/entities/cinema.entity';
+import { Movie } from '../movie/entities/movie.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
+import { Showtime } from '../showtime/entities/showtime.entity';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+import { Ticket } from '../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../ticket/enums/ticket.enum';
+import {
+  ERevenueTimeFrame,
+  GetMoviePerformanceQueryDto,
+  GetRevenueQueryDto,
+} from './dto/statistics-query.dto';
 
 export type RevenueTimeFrame = 'day' | 'week' | 'month' | 'year';
 
@@ -48,11 +58,17 @@ interface RawMoviePerformanceRow {
   revenue: string | null;
 }
 
+interface RawMovieCapacityRow {
+  movieId: string | number;
+  totalCapacity: string | null;
+}
+
 interface RawSummaryRevenueRow {
   totalRevenue: string | null;
 }
 
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const VIETNAM_OFFSET = '+07:00';
 
 const POSTGRES_PERIOD_FORMATS: Record<RevenueTimeFrame, string> = {
   day: 'YYYY-MM-DD',
@@ -82,24 +98,52 @@ export class StatisticsService {
    * Thống kê doanh thu đơn hàng đã thanh toán theo khung thời gian (ngày/tuần/tháng/năm)
    * dựa trên múi giờ Việt Nam (Asia/Ho_Chi_Minh) bằng hàm TO_CHAR của PostgreSQL.
    *
-   * @param timeFrame Khung thời gian gom nhóm doanh thu
+   * @param query Khung thời gian gom nhóm cùng khoảng ngày lọc tùy chọn
    * @returns Danh sách kỳ thống kê và tổng doanh thu tương ứng
    * @throws CustomException (500) Khi truy vấn thống kê gặp lỗi hệ thống
    */
   async getRevenueStatistics(
-    timeFrame: RevenueTimeFrame,
+    query: GetRevenueQueryDto | RevenueTimeFrame = ERevenueTimeFrame.MONTH,
   ): Promise<ApiResponse<RevenueStatisticItem[]>> {
     try {
-      // Ánh xạ timeFrame sang chuỗi định dạng TO_CHAR an toàn của PostgreSQL (chống SQL injection)
+      const timeFrame: RevenueTimeFrame =
+        typeof query === 'string'
+          ? query
+          : (query.timeFrame ?? ERevenueTimeFrame.MONTH);
+      const startDate = typeof query === 'string' ? undefined : query.startDate;
+      const endDate = typeof query === 'string' ? undefined : query.endDate;
+
+      // Bước 1: Ánh xạ khung thời gian qua bảng trắng cố định để chống SQL injection trong biểu thức TO_CHAR
       const pgFormat =
         POSTGRES_PERIOD_FORMATS[timeFrame] ?? POSTGRES_PERIOD_FORMATS.month;
       const periodExpression = `TO_CHAR(booking.createdAt AT TIME ZONE '${VIETNAM_TIMEZONE}', '${pgFormat}')`;
 
-      const rawData = await this.bookingRepository
+      // Bước 2: Xây dựng truy vấn tổng hợp doanh thu đơn PAID theo từng kỳ trên PostgreSQL
+      const qb = this.bookingRepository
         .createQueryBuilder('booking')
+        // Cộng tổng doanh thu, mặc định trả 0 nếu không có bản ghi khớp
         .select('COALESCE(SUM(booking.totalAmount), 0)', 'totalRevenue')
+        // Gom nhóm theo chuỗi thời gian đã chuyển về múi giờ Việt Nam
         .addSelect(periodExpression, 'period')
-        .where('booking.status = :status', { status: EBookingStatus.PAID })
+        // Chỉ thống kê các đơn hàng đã thanh toán hoàn tất
+        .where('booking.status = :status', { status: EBookingStatus.PAID });
+
+      if (startDate) {
+        const startBound = new Date(
+          `${startDate.slice(0, 10)}T00:00:00.000${VIETNAM_OFFSET}`,
+        );
+        qb.andWhere('booking.createdAt >= :startBound', { startBound });
+      }
+
+      if (endDate) {
+        const endBound = new Date(
+          `${endDate.slice(0, 10)}T23:59:59.999${VIETNAM_OFFSET}`,
+        );
+        qb.andWhere('booking.createdAt <= :endBound', { endBound });
+      }
+
+      const rawData = await qb
+        // Nhóm và sắp xếp tăng dần theo kỳ thống kê
         .groupBy(periodExpression)
         .orderBy('period', 'ASC')
         .getRawMany<RawRevenueRow>();
@@ -125,17 +169,27 @@ export class StatisticsService {
   }
 
   /**
-   * Thống kê hiệu suất bán vé, doanh thu và tỷ lệ lấp đầy ghế của từng phim.
-   * Tối ưu chống N+1 bằng cách nạp gom toàn bộ suất chiếu + phòng trong 1 truy vấn batch.
+   * Thống kê hiệu suất bán vé, doanh thu và tỷ lệ lấp đầy ghế của từng phim có phân trang.
+   * Dùng SQL aggregate SUM(room.totalSeats) GROUP BY movieId thay vì tải entity về RAM.
    *
-   * @returns Danh sách hiệu suất các bộ phim sắp xếp giảm dần theo số vé bán ra
+   * @param query Tham số phân trang (page, pageSize)
+   * @returns Danh sách hiệu suất các bộ phim sắp xếp giảm dần theo số vé bán ra kèm phân trang
    * @throws CustomException (500) Khi truy vấn thống kê gặp lỗi hệ thống
    */
-  async getMoviePerformance(): Promise<ApiResponse<MoviePerformanceItem[]>> {
+  async getMoviePerformance(
+    query?: GetMoviePerformanceQueryDto,
+  ): Promise<ApiResponse<MoviePerformanceItem[]>> {
     try {
-      // Bước 1: Tổng hợp số vé bán ra và doanh thu theo từng phim (tuân thủ GROUP BY nghiêm ngặt của PostgreSQL)
+      const page = query?.page ?? DEFAULT_PAGE;
+      const pageSize = query?.pageSize ?? DEFAULT_PAGE_SIZE;
+      const offset = (page - 1) * pageSize;
+
+      // Bước 1: Đếm tổng số phim và tổng hợp vé bán ra + doanh thu theo trang bằng SQL PostgreSQL
+      const totalItems = await this.movieRepository.count();
+
       const moviesStats = await this.movieRepository
         .createQueryBuilder('movie')
+        // Nối bảng suất chiếu, vé chưa hủy và đơn đã thanh toán để tính chính xác doanh thu thực
         .leftJoin('movie.showtimes', 'showtime')
         .leftJoin(
           'showtime.tickets',
@@ -152,14 +206,17 @@ export class StatisticsService {
         .select('movie.id', 'id')
         .addSelect('movie.title', 'title')
         .addSelect('movie.posterUrl', 'poster')
+        // Đếm số vé thuộc đơn PAID để không tính vé chưa hoàn tất thanh toán
         .addSelect(
           'COUNT(CASE WHEN booking.id IS NOT NULL THEN ticket.id END)',
           'ticketsSold',
         )
+        // Cộng tổng giá trị vé thuộc đơn PAID, trả 0 khi chưa bán được vé nào
         .addSelect(
           'COALESCE(SUM(CASE WHEN booking.id IS NOT NULL THEN ticket.price ELSE 0 END), 0)',
           'revenue',
         )
+        // Liệt kê đủ các cột không aggregate theo chuẩn GROUP BY nghiêm ngặt của PostgreSQL
         .groupBy('movie.id')
         .addGroupBy('movie.title')
         .addGroupBy('movie.posterUrl')
@@ -167,33 +224,41 @@ export class StatisticsService {
           'COUNT(CASE WHEN booking.id IS NOT NULL THEN ticket.id END)',
           'DESC',
         )
+        .addOrderBy('movie.id', 'DESC')
+        .offset(offset)
+        .limit(pageSize)
         .getRawMany<RawMoviePerformanceRow>();
 
+      const totalPages = Math.ceil(totalItems / pageSize);
       if (moviesStats.length === 0) {
         return new ApiResponse(
           true,
           'Lấy thống kê hiệu suất phim thành công',
           [],
+          { page, pageSize, totalItems, totalPages },
         );
       }
 
-      // Bước 2: Nạp gom toàn bộ suất chiếu và sức chứa phòng của danh sách phim trong 1 query để tránh N+1
+      // Bước 2: Tính tổng sức chứa ghế bằng SQL aggregate (loại trừ suất CANCELLED) trong 1 truy vấn duy nhất
       const movieIds = moviesStats.map((stat) => Number(stat.id));
-      const showtimes = await this.showtimeRepository
+      const capacityRows = await this.showtimeRepository
         .createQueryBuilder('showtime')
-        .leftJoinAndSelect('showtime.room', 'room')
+        .innerJoin('showtime.room', 'room')
+        .select('showtime.movieId', 'movieId')
+        .addSelect('COALESCE(SUM(room.totalSeats), 0)', 'totalCapacity')
         .where('showtime.movieId IN (:...movieIds)', { movieIds })
-        .getMany();
+        .andWhere('showtime.status != :cancelledStatus', {
+          cancelledStatus: EShowtimeStatus.CANCELLED,
+        })
+        .groupBy('showtime.movieId')
+        .getRawMany<RawMovieCapacityRow>();
 
-      const capacityByMovieId = new Map<number, number>();
-      for (const showtime of showtimes) {
-        const roomCapacity = showtime.room?.totalSeats ?? 0;
-        const currentCapacity = capacityByMovieId.get(showtime.movieId) ?? 0;
-        capacityByMovieId.set(
-          showtime.movieId,
-          currentCapacity + roomCapacity,
-        );
-      }
+      const capacityByMovieId = new Map<number, number>(
+        capacityRows.map((row) => [
+          Number(row.movieId),
+          Number(row.totalCapacity) || 0,
+        ]),
+      );
 
       // Bước 3: Tính tỷ lệ lấp đầy (Occupancy Rate) và chuẩn hóa dữ liệu trả về
       const performanceData: MoviePerformanceItem[] = moviesStats.map(
@@ -221,6 +286,7 @@ export class StatisticsService {
         true,
         'Lấy thống kê hiệu suất phim thành công',
         performanceData,
+        { page, pageSize, totalItems, totalPages },
       );
     } catch (error) {
       this.logger.error('Lỗi khi truy vấn thống kê hiệu suất phim', error);
@@ -234,30 +300,30 @@ export class StatisticsService {
 
   /**
    * Lấy các chỉ số tổng quan nhanh cho Dashboard quản trị
-   * (tổng doanh thu, tổng vé đã bán, tổng rạp, tổng phim đang chiếu).
-   *
-   * @returns Đối tượng tổng hợp 4 chỉ số cốt lõi của hệ thống
-   * @throws CustomException (500) Khi truy vấn thống kê gặp lỗi hệ thống
+   * (tổng doanh thu, tổng vé hợp lệ đã bán, tổng rạp, tổng phim đang chiếu).
    */
   async getSummary(): Promise<ApiResponse<DashboardSummaryData>> {
     try {
-      const revenueRow = await this.bookingRepository
-        .createQueryBuilder('booking')
-        .select('COALESCE(SUM(booking.totalAmount), 0)', 'totalRevenue')
-        .where('booking.status = :status', { status: EBookingStatus.PAID })
-        .getRawOne<RawSummaryRevenueRow>();
-
-      const totalTickets = await this.ticketRepository.count({
-        where: { booking: { status: EBookingStatus.PAID } },
-        relations: ['booking'],
-      });
-
-      const totalCinemas = await this.cinemaRepository.count();
-
-      // Chỉ lọc đúng giá trị hợp lệ của PostgreSQL ENUM movies_status_enum
-      const activeMovies = await this.movieRepository.count({
-        where: { status: In([EMovieStatus.NOW_SHOWING]) },
-      });
+      const [revenueRow, totalTickets, totalCinemas, activeMovies] =
+        await Promise.all([
+          this.bookingRepository
+            .createQueryBuilder('booking')
+            .select('COALESCE(SUM(booking.totalAmount), 0)', 'totalRevenue')
+            .where('booking.status = :status', { status: EBookingStatus.PAID })
+            .getRawOne<RawSummaryRevenueRow>(),
+          // Loại trừ vé bị hủy để đồng bộ số liệu với thống kê hiệu suất phim
+          this.ticketRepository.count({
+            where: {
+              status: Not(ETicketStatus.CANCELLED),
+              booking: { status: EBookingStatus.PAID },
+            },
+            relations: ['booking'],
+          }),
+          this.cinemaRepository.count(),
+          this.movieRepository.count({
+            where: { status: In([EMovieStatus.NOW_SHOWING]) },
+          }),
+        ]);
 
       return new ApiResponse(true, 'Lấy tổng quan thành công', {
         revenue: Number(revenueRow?.totalRevenue) || 0,

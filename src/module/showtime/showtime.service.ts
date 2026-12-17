@@ -1,61 +1,132 @@
-import { Injectable, HttpStatus } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Showtime } from './entities/showtime.entity';
-import { Movie } from '../movie/entities/movie.entity';
-import {
-  CreateShowtimeDto,
-  UpdateShowtimeDto,
-  BulkCreateShowtimeDto,
-} from './dto/showtime.dto';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { addMinutes } from 'date-fns';
+import { DataSource, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
-import { addMinutes } from 'date-fns';
+import { Booking } from '../booking/entities/booking.entity';
+import { ESeatHoldStatus } from '../booking/enums/booking.enum';
 import { Room } from '../cinema/entities/room.entity';
 import {
   ERoomStatus,
   ERoomType,
   ESeatStatus,
 } from '../cinema/enums/cinema.enum';
+import { HOME_CACHE_KEY } from '../home/home.service';
+import { Movie } from '../movie/entities/movie.entity';
 import { EMovieFormat } from '../movie/enums/movie.enum';
-import { ESeatHoldStatus } from '../booking/enums/booking.enum';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RedisService } from '../redis/redis.service';
 import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { Ticket } from '../ticket/entities/ticket.entity';
 import { EDayType } from '../ticket/enums/ticket.enum';
+import {
+  BulkCreateShowtimeDto,
+  CreateShowtimeDto,
+  GetCinemaShowtimesQueryDto,
+  GetShowtimesQueryDto,
+  UpdateShowtimeDto,
+} from './dto/showtime.dto';
+import { Showtime } from './entities/showtime.entity';
+import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+
+export interface IBulkCreateShowtimeResponse {
+  successCount: number;
+  failedCount: number;
+  createdShowtimes: Showtime[];
+  failedSlots: Array<{ date: string; reason: string }>;
+}
+
+export interface IShowtimeSeatView {
+  seatId: number;
+  row: string;
+  column: number;
+  status: 'available' | 'booked' | 'selected';
+  isCouple: boolean;
+}
+
+export interface IShowtimeDetailResponse {
+  id: number;
+  movieId: number;
+  roomId: number;
+  publicStartTime: Date;
+  movieStartTime: Date;
+  movieEndTime: Date;
+  roomReleaseTime: Date;
+  preShowMinutes: number;
+  postMovieBufferMinutes: number;
+  format: EMovieFormat;
+  status: EShowtimeStatus;
+  createdAt: Date;
+  updatedAt: Date;
+  movie: Movie;
+  room: {
+    id: number;
+    cinemaId: number;
+    name: string;
+    totalSeats: number;
+    status: ERoomStatus;
+    roomType: 'standard' | 'vip' | 'imax' | 'couple';
+    rows: number;
+    columns: number;
+    isCouple: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+    seats: IShowtimeSeatView[];
+  };
+  roomType: 'standard' | 'vip' | 'imax' | 'couple';
+  rows: number;
+  columns: number;
+  seats: IShowtimeSeatView[];
+  pricePerSeat: number;
+}
+
+interface IRoomOccupiedSlot {
+  startMs: number;
+  endMs: number;
+}
+
+const DEFAULT_PRE_SHOW_MINUTES = 10;
+const DEFAULT_POST_BUFFER_MINUTES = 15;
+const DEFAULT_FALLBACK_TICKET_PRICE = 75000;
+const MAX_BULK_CREATE_DAYS = 31;
+const DEFAULT_SCHEDULE_WINDOW_DAYS = 14;
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const VIETNAM_OFFSET = '+07:00';
 
 @Injectable()
 export class ShowtimeService {
   constructor(
     @InjectRepository(Showtime)
     private readonly showtimeRepository: Repository<Showtime>,
-
     @InjectRepository(Movie)
     private readonly movieRepository: Repository<Movie>,
-
     @InjectRepository(Room)
     private readonly roomRepository: Repository<Room>,
-
     @InjectRepository(TicketPrice)
     private readonly ticketPriceRepository: Repository<TicketPrice>,
-
+    @InjectRepository(Booking)
+    private readonly bookingRepository: Repository<Booking>,
+    @InjectRepository(Ticket)
+    private readonly ticketRepository: Repository<Ticket>,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
+    private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
-  // ── Tính toán các mốc thời gian từ publicStartTime + movie.durationMinutes ──
   private calculateTimeSlots(
     publicStartTime: Date,
     durationMinutes: number,
     preShowMinutes: number,
     postMovieBufferMinutes: number,
-  ) {
+  ): { movieStartTime: Date; movieEndTime: Date; roomReleaseTime: Date } {
     const movieStartTime = addMinutes(publicStartTime, preShowMinutes);
     const movieEndTime = addMinutes(movieStartTime, durationMinutes);
     const roomReleaseTime = addMinutes(movieEndTime, postMovieBufferMinutes);
     return { movieStartTime, movieEndTime, roomReleaseTime };
   }
 
-  // ── Kiểm tra trùng lịch trong cùng phòng ──
   private async checkConflict(
     roomId: number,
     publicStartTime: Date,
@@ -76,7 +147,6 @@ export class ShowtimeService {
         },
       );
 
-    // Khi update, loại trừ chính suất chiếu đang sửa
     if (excludeShowtimeId) {
       qb.andWhere('showtime.id != :excludeId', {
         excludeId: excludeShowtimeId,
@@ -87,10 +157,11 @@ export class ShowtimeService {
   }
 
   async create(dto: CreateShowtimeDto): Promise<ApiResponse<Showtime>> {
-    // 1. Lookup movie để lấy durationMinutes
-    const movie = await this.movieRepository.findOne({
-      where: { id: dto.movieId },
-    });
+    const [movie, room] = await Promise.all([
+      this.movieRepository.findOne({ where: { id: dto.movieId } }),
+      this.roomRepository.findOne({ where: { id: dto.roomId } }),
+    ]);
+
     if (!movie) {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
@@ -98,10 +169,6 @@ export class ShowtimeService {
         'Không tìm thấy phim',
       );
     }
-
-    const room = await this.roomRepository.findOne({
-      where: { id: dto.roomId },
-    });
     if (!room) {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
@@ -109,32 +176,19 @@ export class ShowtimeService {
         'Không tìm thấy phòng chiếu',
       );
     }
-
     if (room.status !== ERoomStatus.ACTIVE) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'ROOM_NOT_ACTIVE',
-        'Phòng chiếu không ở trạng thái ACTIVE',
+        'Phòng chiếu không ở trạng thái hoạt động',
       );
     }
 
-    // 2. Tính toán các mốc thời gian
-    const preShow = dto.preShowMinutes ?? 10;
-    const postBuffer = dto.postMovieBufferMinutes ?? 15;
+    const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
+    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
-    // Kiểm tra screeningEndDate: phim có còn trong thời hạn công chiếu không?
-    if (movie.screeningEndDate) {
-      const endDate = new Date(movie.screeningEndDate);
-      endDate.setHours(23, 59, 59, 999); // hết ngày cuối cùng
-      if (publicStart > endDate) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'MOVIE_SCREENING_EXPIRED',
-          `Phim "${movie.title}" chỉ được chiếu đến ngày ${new Date(movie.screeningEndDate).toLocaleDateString('vi-VN')}`,
-        );
-      }
-    }
+    this.assertWithinScreeningEndDate(movie, publicStart);
 
     const { movieStartTime, movieEndTime, roomReleaseTime } =
       this.calculateTimeSlots(
@@ -144,7 +198,6 @@ export class ShowtimeService {
         postBuffer,
       );
 
-    // 3. Check trùng lịch: publicStartTime → roomReleaseTime
     const conflicting = await this.checkConflict(
       dto.roomId,
       publicStart,
@@ -152,13 +205,12 @@ export class ShowtimeService {
     );
     if (conflicting) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
+        HttpStatus.CONFLICT,
         'SHOWTIME_CONFLICT',
         `Suất chiếu bị trùng với suất chiếu #${conflicting.id} trong cùng phòng`,
       );
     }
 
-    // 4. Tạo & lưu showtime
     const showtime = this.showtimeRepository.create({
       movieId: dto.movieId,
       roomId: dto.roomId,
@@ -173,11 +225,18 @@ export class ShowtimeService {
     });
 
     const saved = await this.showtimeRepository.save(showtime);
+    await this.invalidateHomeCache();
     return new ApiResponse(true, 'Tạo suất chiếu thành công', saved);
   }
 
-  async bulkCreate(dto: BulkCreateShowtimeDto): Promise<ApiResponse<any>> {
-    // 1. Lookup movie
+  /**
+   * Tạo hàng loạt suất chiếu trong khoảng ngày (tối đa 31 ngày) mà không phát sinh N+1 query:
+   * nạp 1 lần toàn bộ lịch hiện có của các phòng hợp lệ, kiểm tra xung đột in-memory và bulk save trong transaction.
+   */
+  async bulkCreate(
+    dto: BulkCreateShowtimeDto,
+  ): Promise<ApiResponse<IBulkCreateShowtimeResponse>> {
+    // Bước 1: Kiểm tra phim và phạm vi ngày hợp lệ (giới hạn tối đa 31 ngày chống DoS)
     const movie = await this.movieRepository.findOne({
       where: { id: dto.movieId },
     });
@@ -189,11 +248,34 @@ export class ShowtimeService {
       );
     }
 
-    // 2. Lookup valid rooms in the cinema
+    const startDayStr = dto.startDate.slice(0, 10);
+    const endDayStr = dto.endDate.slice(0, 10);
+    const startUtc = new Date(`${startDayStr}T00:00:00.000Z`);
+    const endUtc = new Date(`${endDayStr}T00:00:00.000Z`);
+
+    if (endUtc < startUtc) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_DATE_RANGE',
+        'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu',
+      );
+    }
+
+    const totalDays =
+      Math.floor((endUtc.getTime() - startUtc.getTime()) / (24 * 3600 * 1000)) +
+      1;
+    if (totalDays > MAX_BULK_CREATE_DAYS) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'DATE_RANGE_TOO_LARGE',
+        `Chỉ được tạo lịch chiếu hàng loạt tối đa ${MAX_BULK_CREATE_DAYS} ngày mỗi lần`,
+      );
+    }
+
+    // Bước 2: Lọc danh sách phòng hoạt động hỗ trợ đúng định dạng phim
     const rooms = await this.roomRepository.find({
       where: { cinemaId: dto.cinemaId, status: ERoomStatus.ACTIVE },
     });
-
     if (rooms.length === 0) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
@@ -202,16 +284,11 @@ export class ShowtimeService {
       );
     }
 
-    // Lọc phòng theo định dạng phim
-    const validRooms = rooms.filter((room) => {
-      if (dto.format === EMovieFormat.IMAX) {
-        return room.roomType === ERoomType.IMAX;
-      } else {
-        // Định dạng 2D/3D -> các phòng STANDARD, COUPLE, VIP
-        return room.roomType !== ERoomType.IMAX;
-      }
-    });
-
+    const validRooms = rooms.filter((room) =>
+      dto.format === EMovieFormat.IMAX
+        ? room.roomType === ERoomType.IMAX
+        : room.roomType !== ERoomType.IMAX,
+    );
     if (validRooms.length === 0) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
@@ -220,7 +297,6 @@ export class ShowtimeService {
       );
     }
 
-    // Ưu tiên primaryRoomId lên đầu danh sách
     if (dto.primaryRoomId) {
       validRooms.sort((a, b) => {
         if (a.id === dto.primaryRoomId) return -1;
@@ -229,40 +305,70 @@ export class ShowtimeService {
       });
     }
 
-    // 3. Tính toán vòng lặp ngày & giờ
-    const startDate = new Date(dto.startDate);
-    const endDate = new Date(dto.endDate);
-    endDate.setHours(23, 59, 59, 999); // Đảm bảo lấy hết ngày cuối
+    // Bước 3: Nạp gom toàn bộ suất chiếu không bị hủy của các phòng hợp lệ trong khung ngày bằng 1 query duy nhất
+    const validRoomIds = validRooms.map((r) => r.id);
+    const rangeStart = new Date(
+      new Date(`${startDayStr}T00:00:00.000${VIETNAM_OFFSET}`).getTime() -
+        24 * 3600 * 1000,
+    );
+    const rangeEnd = new Date(
+      new Date(`${endDayStr}T23:59:59.999${VIETNAM_OFFSET}`).getTime() +
+        24 * 3600 * 1000,
+    );
 
-    const createdShowtimes: Showtime[] = [];
-    const failedSlots: { date: string; reason: string }[] = [];
+    const existingShowtimes = await this.showtimeRepository
+      .createQueryBuilder('showtime')
+      .select([
+        'showtime.roomId',
+        'showtime.publicStartTime',
+        'showtime.roomReleaseTime',
+      ])
+      .where('showtime.roomId IN (:...roomIds)', { roomIds: validRoomIds })
+      .andWhere('showtime.status != :cancelled', {
+        cancelled: EShowtimeStatus.CANCELLED,
+      })
+      .andWhere('showtime.publicStartTime <= :rangeEnd', { rangeEnd })
+      .andWhere('showtime.roomReleaseTime >= :rangeStart', { rangeStart })
+      .getMany();
 
-    const preShow = dto.preShowMinutes ?? 10;
-    const postBuffer = dto.postMovieBufferMinutes ?? 15;
+    const occupiedByRoomId = new Map<number, IRoomOccupiedSlot[]>();
+    for (const room of validRooms) {
+      occupiedByRoomId.set(room.id, []);
+    }
+    for (const st of existingShowtimes) {
+      occupiedByRoomId.get(st.roomId)?.push({
+        startMs: new Date(st.publicStartTime).getTime(),
+        endMs: new Date(st.roomReleaseTime).getTime(),
+      });
+    }
 
-    // Duyệt từng ngày
-    for (
-      let d = new Date(startDate);
-      d <= endDate;
-      d.setDate(d.getDate() + 1)
-    ) {
-      // Duyệt từng khung giờ
+    // Bước 4: Quét các ngày & khung giờ theo múi giờ Việt Nam, xếp phòng không trùng lịch ngay trên bộ nhớ
+    const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
+    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
+    const screeningEndLimit = movie.screeningEndDate
+      ? this.parseDateEndVN(movie.screeningEndDate)
+      : null;
+
+    const toCreate: Showtime[] = [];
+    const failedSlots: Array<{ date: string; reason: string }> = [];
+
+    for (let dayOffset = 0; dayOffset < totalDays; dayOffset++) {
+      const currentDate = new Date(
+        startUtc.getTime() + dayOffset * 24 * 3600 * 1000,
+      );
+      const dayStr = currentDate.toISOString().slice(0, 10);
+
       for (const timeSlot of dto.timeSlots) {
-        const [hours, minutes] = timeSlot.split(':').map(Number);
-        const publicStart = new Date(d);
-        publicStart.setHours(hours, minutes, 0, 0);
+        const publicStart = new Date(
+          `${dayStr}T${timeSlot}:00.000${VIETNAM_OFFSET}`,
+        );
 
-        // Kiểm tra screeningEndDate của phim
-        if (movie.screeningEndDate) {
-          const mEndDate = new Date(movie.screeningEndDate);
-          mEndDate.setHours(23, 59, 59, 999);
-          if (publicStart > mEndDate) {
-            failedSlots.push({
-              date: publicStart.toLocaleString('vi-VN'),
-              reason: 'Vượt quá ngày chiếu phim',
-            });
-            continue;
-          }
+        if (screeningEndLimit && publicStart > screeningEndLimit) {
+          failedSlots.push({
+            date: `${dayStr} ${timeSlot}`,
+            reason: 'Vượt quá ngày kết thúc chiếu của phim',
+          });
+          continue;
         }
 
         const { movieStartTime, movieEndTime, roomReleaseTime } =
@@ -272,48 +378,59 @@ export class ShowtimeService {
             preShow,
             postBuffer,
           );
+        const startMs = publicStart.getTime();
+        const endMs = roomReleaseTime.getTime();
 
         let selectedRoomId: number | null = null;
-
-        // Quét từng phòng để tìm phòng trống
         for (const room of validRooms) {
-          const conflicting = await this.checkConflict(
-            room.id,
-            publicStart,
-            roomReleaseTime,
+          const slots = occupiedByRoomId.get(room.id) ?? [];
+          const hasConflict = slots.some(
+            (slot) => slot.startMs < endMs && slot.endMs > startMs,
           );
-          if (!conflicting) {
+          if (!hasConflict) {
             selectedRoomId = room.id;
+            slots.push({ startMs, endMs });
             break;
           }
         }
 
         if (selectedRoomId) {
-          // Tạo showtime
-          const showtime = this.showtimeRepository.create({
-            movieId: dto.movieId,
-            roomId: selectedRoomId,
-            publicStartTime: publicStart,
-            movieStartTime,
-            movieEndTime,
-            roomReleaseTime,
-            format: dto.format,
-            status: dto.status ?? EShowtimeStatus.SCHEDULED,
-            preShowMinutes: preShow,
-            postMovieBufferMinutes: postBuffer,
-          });
-          const saved = await this.showtimeRepository.save(showtime);
-          createdShowtimes.push(saved);
+          toCreate.push(
+            this.showtimeRepository.create({
+              movieId: dto.movieId,
+              roomId: selectedRoomId,
+              publicStartTime: publicStart,
+              movieStartTime,
+              movieEndTime,
+              roomReleaseTime,
+              format: dto.format,
+              status: dto.status ?? EShowtimeStatus.SCHEDULED,
+              preShowMinutes: preShow,
+              postMovieBufferMinutes: postBuffer,
+            }),
+          );
         } else {
           failedSlots.push({
-            date: publicStart.toLocaleString('vi-VN'),
+            date: `${dayStr} ${timeSlot}`,
             reason: 'Tất cả các phòng hợp lệ đều kẹt lịch',
           });
         }
       }
     }
 
-    return new ApiResponse(true, 'Hoàn tất Bulk Create lịch chiếu', {
+    // Bước 5: Lưu hàng loạt trong 1 transaction và xóa cache trang chủ
+    const createdShowtimes =
+      toCreate.length > 0
+        ? await this.dataSource.transaction(async (manager) =>
+            manager.save(Showtime, toCreate, { chunk: 100 }),
+          )
+        : [];
+
+    if (createdShowtimes.length > 0) {
+      await this.invalidateHomeCache();
+    }
+
+    return new ApiResponse(true, 'Hoàn tất tạo hàng loạt lịch chiếu', {
       successCount: createdShowtimes.length,
       failedCount: failedSlots.length,
       createdShowtimes,
@@ -322,32 +439,54 @@ export class ShowtimeService {
   }
 
   async findAll(
-    page: number = 1,
-    pageSize: number = 10,
+    query: GetShowtimesQueryDto,
   ): Promise<ApiResponse<Showtime[]>> {
+    const { page, pageSize, movieId, cinemaId, status, date } = query;
     const skip = (page - 1) * pageSize;
-    const [showtimes, totalItems] = await this.showtimeRepository.findAndCount({
-      skip,
-      take: pageSize,
-      order: { publicStartTime: 'ASC' },
-      relations: ['movie', 'room', 'room.cinema'],
-    });
+
+    const qb = this.showtimeRepository
+      .createQueryBuilder('showtime')
+      .leftJoinAndSelect('showtime.movie', 'movie')
+      .leftJoinAndSelect('showtime.room', 'room')
+      .leftJoinAndSelect('room.cinema', 'cinema')
+      .orderBy('showtime.publicStartTime', 'ASC')
+      .skip(skip)
+      .take(pageSize);
+
+    if (movieId) {
+      qb.andWhere('showtime.movieId = :movieId', { movieId });
+    }
+    if (cinemaId) {
+      qb.andWhere('room.cinemaId = :cinemaId', { cinemaId });
+    }
+    if (status) {
+      qb.andWhere('showtime.status = :status', { status });
+    }
+    if (date) {
+      const dayStart = this.parseDateStartVN(date);
+      const dayEnd = this.parseDateEndVN(date);
+      qb.andWhere('showtime.publicStartTime BETWEEN :dayStart AND :dayEnd', {
+        dayStart,
+        dayEnd,
+      });
+    }
+
+    const [showtimes, totalItems] = await qb.getManyAndCount();
     const totalPages = Math.ceil(totalItems / pageSize);
-    const response = new ApiResponse(
+
+    return new ApiResponse(
       true,
       'Lấy danh sách suất chiếu thành công',
       showtimes,
+      { page, pageSize, totalItems, totalPages },
     );
-    response.pagination = {
-      page: Number(page),
-      pageSize: Number(pageSize),
-      totalItems,
-      totalPages,
-    };
-    return response;
   }
 
-  async findOne(id: number): Promise<ApiResponse<any>> {
+  /**
+   * Lấy chi tiết suất chiếu và sơ đồ ghế đồng bộ theo trạng thái thực từ PostgreSQL + Redis
+   * (bỏ qua SeatHold HOLDING đã quá hạn để không hiển thị ghế bị khóa ảo).
+   */
+  async findOne(id: number): Promise<ApiResponse<IShowtimeDetailResponse>> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id },
       relations: ['movie', 'room', 'room.seats', 'seatHolds'],
@@ -360,7 +499,6 @@ export class ShowtimeService {
         'Không tìm thấy suất chiếu',
       );
     }
-
     if (!showtime.room) {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
@@ -369,23 +507,36 @@ export class ShowtimeService {
       );
     }
 
-    // Ưu tiên trạng thái CONFIRMED > HOLDING
+    const nowMs = Date.now();
+    // Kết hợp danh sách ghế đang giữ trực tiếp từ Redis với bản ghi CONFIRMED/HOLDING còn hạn trong DB
+    const redisHeldIds = new Set<number>(
+      await this.redisService.getHeldSeatIds(id),
+    );
     const holdStatusBySeatId = new Map<number, ESeatHoldStatus>();
-    for (const hold of showtime.seatHolds ?? []) {
-      if (hold.status === ESeatHoldStatus.RELEASED) continue;
 
-      const current = holdStatusBySeatId.get(hold.seatId);
-      if (current === ESeatHoldStatus.CONFIRMED) continue;
+    for (const hold of showtime.seatHolds ?? []) {
+      if (hold.status === ESeatHoldStatus.CONFIRMED) {
+        holdStatusBySeatId.set(hold.seatId, ESeatHoldStatus.CONFIRMED);
+        continue;
+      }
 
       if (
-        hold.status === ESeatHoldStatus.CONFIRMED ||
-        hold.status === ESeatHoldStatus.HOLDING
+        hold.status === ESeatHoldStatus.HOLDING &&
+        hold.expiredAt &&
+        hold.expiredAt.getTime() > nowMs &&
+        !holdStatusBySeatId.has(hold.seatId)
       ) {
-        holdStatusBySeatId.set(hold.seatId, hold.status);
+        holdStatusBySeatId.set(hold.seatId, ESeatHoldStatus.HOLDING);
       }
     }
 
-    const seats = (showtime.room.seats ?? [])
+    for (const heldSeatId of redisHeldIds) {
+      if (!holdStatusBySeatId.has(heldSeatId)) {
+        holdStatusBySeatId.set(heldSeatId, ESeatHoldStatus.HOLDING);
+      }
+    }
+
+    const seats: IShowtimeSeatView[] = (showtime.room.seats ?? [])
       .sort((a, b) => a.row.localeCompare(b.row) || a.number - b.number)
       .map((seat) => ({
         seatId: seat.id,
@@ -399,20 +550,19 @@ export class ShowtimeService {
       }));
 
     const roomType = this.toClientRoomType(showtime.room.roomType);
+    const dayType = this.getVietnamDayType(showtime.publicStartTime);
 
-    const dayOfWeek = new Date(showtime.publicStartTime).getDay();
-    const dayType = (dayOfWeek === 0 || dayOfWeek === 6) ? EDayType.WEEKEND : EDayType.WEEKDAY;
-    
     const ticketPriceObj = await this.ticketPriceRepository.findOne({
       where: {
         roomType: showtime.room.roomType,
-        dayType: dayType,
+        dayType,
       },
     });
-    
-    const pricePerSeat = ticketPriceObj ? ticketPriceObj.price : 75000;
+    const pricePerSeat = ticketPriceObj
+      ? ticketPriceObj.price
+      : DEFAULT_FALLBACK_TICKET_PRICE;
 
-    const responseData = {
+    return new ApiResponse(true, 'Lấy thông tin suất chiếu thành công', {
       id: showtime.id,
       movieId: showtime.movieId,
       roomId: showtime.roomId,
@@ -441,26 +591,18 @@ export class ShowtimeService {
         updatedAt: showtime.room.updatedAt,
         seats,
       },
-      // NEW: expose trực tiếp để FE dễ render seat-map
       roomType,
       rows: showtime.room.rows,
       columns: showtime.room.columns,
       seats,
       pricePerSeat,
-    };
-
-    return new ApiResponse(
-      true,
-      'Lấy thông tin suất chiếu thành công',
-      responseData,
-    );
+    });
   }
 
   async update(
     id: number,
     dto: UpdateShowtimeDto,
   ): Promise<ApiResponse<Showtime>> {
-    // 1. Tìm showtime hiện tại (kèm movie để lấy durationMinutes)
     const showtime = await this.showtimeRepository.findOne({
       where: { id },
       relations: ['movie'],
@@ -473,7 +615,6 @@ export class ShowtimeService {
       );
     }
 
-    // 2. Merge các field được gửi lên
     const newPublicStart = dto.publicStartTime
       ? new Date(dto.publicStartTime)
       : new Date(showtime.publicStartTime);
@@ -481,7 +622,10 @@ export class ShowtimeService {
     const newPostBuffer =
       dto.postMovieBufferMinutes ?? showtime.postMovieBufferMinutes;
 
-    // 3. Tính lại các mốc thời gian
+    if (showtime.movie) {
+      this.assertWithinScreeningEndDate(showtime.movie, newPublicStart);
+    }
+
     const { movieStartTime, movieEndTime, roomReleaseTime } =
       this.calculateTimeSlots(
         newPublicStart,
@@ -490,7 +634,6 @@ export class ShowtimeService {
         newPostBuffer,
       );
 
-    // 4. Check trùng lịch (loại trừ chính nó)
     const conflicting = await this.checkConflict(
       showtime.roomId,
       newPublicStart,
@@ -499,33 +642,41 @@ export class ShowtimeService {
     );
     if (conflicting) {
       throw new CustomException(
-        HttpStatus.BAD_REQUEST,
+        HttpStatus.CONFLICT,
         'SHOWTIME_CONFLICT',
         `Suất chiếu bị trùng với suất chiếu #${conflicting.id} trong cùng phòng`,
       );
     }
 
-    const isCancelled = dto.status === EShowtimeStatus.CANCELLED && showtime.status !== EShowtimeStatus.CANCELLED;
-    const isTimeChanged = dto.publicStartTime && new Date(dto.publicStartTime).getTime() !== showtime.publicStartTime.getTime();
+    const isCancelled =
+      dto.status === EShowtimeStatus.CANCELLED &&
+      showtime.status !== EShowtimeStatus.CANCELLED;
+    const isTimeChanged =
+      dto.publicStartTime !== undefined &&
+      newPublicStart.getTime() !== showtime.publicStartTime.getTime();
 
-    // 5. Cập nhật
     showtime.publicStartTime = newPublicStart;
     showtime.movieStartTime = movieStartTime;
     showtime.movieEndTime = movieEndTime;
     showtime.roomReleaseTime = roomReleaseTime;
     showtime.preShowMinutes = newPreShow;
     showtime.postMovieBufferMinutes = newPostBuffer;
-
     if (dto.format !== undefined) showtime.format = dto.format;
     if (dto.status !== undefined) showtime.status = dto.status;
 
     const updated = await this.showtimeRepository.save(showtime);
+    await this.invalidateHomeCache();
 
-    // 6. Phát sự kiện để gửi thông báo
     if (isCancelled) {
-      this.eventEmitter.emit('showtime.cancelled', { showtimeId: updated.id, movieTitle: showtime.movie?.title });
+      this.eventEmitter.emit('showtime.cancelled', {
+        showtimeId: updated.id,
+        movieTitle: showtime.movie?.title ?? '',
+      });
     } else if (isTimeChanged) {
-      this.eventEmitter.emit('showtime.changed', { showtimeId: updated.id, movieTitle: showtime.movie?.title });
+      this.eventEmitter.emit('showtime.changed', {
+        showtimeId: updated.id,
+        movieTitle: showtime.movie?.title ?? '',
+      });
     }
 
     return new ApiResponse(true, 'Cập nhật suất chiếu thành công', updated);
@@ -540,14 +691,32 @@ export class ShowtimeService {
         'Không tìm thấy suất chiếu',
       );
     }
+
+    const [bookingCount, ticketCount] = await Promise.all([
+      this.bookingRepository.count({ where: { showtimeId: id } }),
+      this.ticketRepository.count({ where: { showtimeId: id } }),
+    ]);
+
+    if (bookingCount > 0 || ticketCount > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SHOWTIME_IN_USE',
+        'Không thể xóa suất chiếu đã có đơn đặt vé hoặc vé phát sinh; hãy chuyển trạng thái sang CANCELLED',
+      );
+    }
+
     await this.showtimeRepository.remove(showtime);
-    return new ApiResponse(true, 'Xóa suất chiếu thành công');
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Xóa suất chiếu thành công', null);
   }
 
-  async getByMovieId(movieId: number): Promise<ApiResponse<any>> {
+  async getByMovieId(
+    movieId: number,
+  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
     const now = new Date();
-    const twoWeeksLater = new Date();
-    twoWeeksLater.setDate(now.getDate() + 14);
+    const windowEnd = new Date(
+      now.getTime() + DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000,
+    );
 
     const showtimes = await this.showtimeRepository
       .createQueryBuilder('showtime')
@@ -558,41 +727,91 @@ export class ShowtimeService {
         statuses: [EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE],
       })
       .andWhere('showtime.publicStartTime > :now', { now })
-      .andWhere('showtime.publicStartTime <= :twoWeeksLater', { twoWeeksLater })
+      .andWhere('showtime.publicStartTime <= :windowEnd', { windowEnd })
       .orderBy('showtime.publicStartTime', 'ASC')
       .getMany();
 
-    // Nhóm theo ngày
-    const grouped = this.groupByDate(showtimes);
     return new ApiResponse(
       true,
       'Lấy suất chiếu theo phim thành công',
-      grouped,
+      this.groupByDateVN(showtimes),
     );
   }
 
-  async getByCinemaId(cinemaId: number): Promise<ApiResponse<any>> {
-    const showtimes = await this.showtimeRepository
+  /**
+   * Lấy lịch chiếu theo rạp có giới hạn khung ngày (mặc định 14 ngày tới, tối đa 31 ngày)
+   * để triệt tiêu truy vấn không giới hạn toàn bộ lịch sử suất chiếu.
+   */
+  async getByCinemaId(
+    cinemaId: number,
+    query?: GetCinemaShowtimesQueryDto,
+  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
+    const now = new Date();
+    const fromBound = query?.fromDate
+      ? this.parseDateStartVN(query.fromDate)
+      : query?.includePast
+        ? new Date(now.getTime() - DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000)
+        : now;
+    const toBound = query?.toDate
+      ? this.parseDateEndVN(query.toDate)
+      : new Date(
+          fromBound.getTime() + DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000,
+        );
+
+    const maxSpanMs = MAX_BULK_CREATE_DAYS * 24 * 3600 * 1000;
+    if (toBound.getTime() - fromBound.getTime() > maxSpanMs) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'DATE_RANGE_TOO_LARGE',
+        `Khoảng thời gian tra cứu lịch chiếu tối đa là ${MAX_BULK_CREATE_DAYS} ngày`,
+      );
+    }
+
+    const qb = this.showtimeRepository
       .createQueryBuilder('showtime')
       .leftJoinAndSelect('showtime.movie', 'movie')
       .leftJoinAndSelect('showtime.room', 'room')
       .where('room.cinemaId = :cinemaId', { cinemaId })
-      .orderBy('showtime.publicStartTime', 'ASC')
-      .getMany();
+      .andWhere('showtime.publicStartTime >= :fromBound', { fromBound })
+      .andWhere('showtime.publicStartTime <= :toBound', { toBound })
+      .orderBy('showtime.publicStartTime', 'ASC');
 
-    // Nhóm theo ngày
-    const grouped = this.groupByDate(showtimes);
-    return new ApiResponse(true, 'Lấy suất chiếu theo rạp thành công', grouped);
+    if (!query?.includePast) {
+      qb.andWhere('showtime.status IN (:...statuses)', {
+        statuses: [EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE],
+      });
+    }
+
+    const showtimes = await qb.getMany();
+    return new ApiResponse(
+      true,
+      'Lấy suất chiếu theo rạp thành công',
+      this.groupByDateVN(showtimes),
+    );
   }
 
-  //Chuẩn roomType về lowercase đúng contract FE
+  // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
+
+  private assertWithinScreeningEndDate(movie: Movie, publicStart: Date): void {
+    if (!movie.screeningEndDate) {
+      return;
+    }
+    const endBound = this.parseDateEndVN(movie.screeningEndDate);
+    if (publicStart > endBound) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'MOVIE_SCREENING_EXPIRED',
+        `Phim "${movie.title}" chỉ được chiếu đến hết ngày ${this.extractDateOnlyString(movie.screeningEndDate)}`,
+      );
+    }
+  }
+
   private toClientRoomType(
     roomType: ERoomType,
   ): 'standard' | 'vip' | 'imax' | 'couple' {
     return roomType.toLowerCase() as 'standard' | 'vip' | 'imax' | 'couple';
   }
 
-  //Map trạng thái ghế theo seat_holds + seat status
   private resolveShowtimeSeatStatus(
     seatStatus: ESeatStatus,
     holdStatus?: ESeatHoldStatus,
@@ -603,17 +822,61 @@ export class ShowtimeService {
     return 'available';
   }
 
-  private groupByDate(showtimes: Showtime[]): Record<string, Showtime[]> {
+  private getVietnamDayType(dateInput: Date | string): EDayType {
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: VIETNAM_TIMEZONE,
+      weekday: 'short',
+    }).format(new Date(dateInput));
+    return weekday === 'Sat' || weekday === 'Sun'
+      ? EDayType.WEEKEND
+      : EDayType.WEEKDAY;
+  }
+
+  /**
+   * Gom nhóm suất chiếu theo ngày lịch Việt Nam (YYYY-MM-DD, Asia/Ho_Chi_Minh)
+   * tránh lệch suất chiếu 00:00–06:59 sang ngày hôm trước như khi dùng toISOString().
+   */
+  private groupByDateVN(showtimes: Showtime[]): Record<string, Showtime[]> {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: VIETNAM_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+
     const grouped: Record<string, Showtime[]> = {};
     for (const showtime of showtimes) {
-      const dateKey = new Date(showtime.publicStartTime)
-        .toISOString()
-        .split('T')[0];
+      const dateKey = formatter.format(new Date(showtime.publicStartTime));
       if (!grouped[dateKey]) {
         grouped[dateKey] = [];
       }
       grouped[dateKey].push(showtime);
     }
     return grouped;
+  }
+
+  private parseDateStartVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T00:00:00.000${VIETNAM_OFFSET}`);
+  }
+
+  private parseDateEndVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T23:59:59.999${VIETNAM_OFFSET}`);
+  }
+
+  private extractDateOnlyString(dateValue: Date | string): string {
+    if (typeof dateValue === 'string') {
+      return dateValue.slice(0, 10);
+    }
+    return dateValue.toISOString().slice(0, 10);
+  }
+
+  private async invalidateHomeCache(): Promise<void> {
+    try {
+      await this.redisService.del(HOME_CACHE_KEY);
+    } catch {
+      // Bỏ qua nếu Redis tạm gián đoạn
+    }
   }
 }
