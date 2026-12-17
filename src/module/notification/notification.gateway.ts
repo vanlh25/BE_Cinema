@@ -1,79 +1,139 @@
+import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import {
-  WebSocketGateway,
-  WebSocketServer,
-  SubscribeMessage,
-  MessageBody,
   ConnectedSocket,
-  OnGatewayInit,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
+  SubscribeMessage,
+  WebSocketGateway,
+  WebSocketServer,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
-import { Server, Socket } from 'socket.io';
+import { Server } from 'socket.io';
+import { DataSource } from 'typeorm';
+import { ENV_VARS } from '../../constants/env.constants';
+import {
+  extractSocketAccessToken,
+  getAllowedCorsOrigins,
+  ISocketWithUser,
+  verifySocketAccessToken,
+} from '../../core/security/jwt/ws-auth.helper';
+import { RedisService } from '../redis/redis.service';
 import { Notification } from './entities/notification.entity';
 
+/**
+ * WebSocket Gateway truyền thông báo realtime theo từng tài khoản.
+ * Bắt buộc xác thực JWT lúc kết nối và tự động gán room theo userId từ JWT (chống IDOR nghe lén).
+ */
 @WebSocketGateway({
   namespace: '/notification',
   cors: {
-    origin: true,
+    origin: getAllowedCorsOrigins(),
     credentials: true,
   },
 })
 export class NotificationGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server: Server;
 
   private readonly logger = new Logger(NotificationGateway.name);
 
-  afterInit() {
-    this.logger.log('NotificationGateway initialized – namespace: /notification');
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    private readonly redisService: RedisService,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  afterInit(): void {
+    this.logger.log(
+      'NotificationGateway initialized – namespace: /notification',
+    );
   }
 
-  handleConnection(client: Socket) {
-    this.logger.debug(`Client connected to notification: ${client.id}`);
+  /**
+   * Xác thực Access Token ngay khi client kết nối tới /notification và tự động join room của chính user đó.
+   */
+  async handleConnection(client: ISocketWithUser): Promise<void> {
+    const token = extractSocketAccessToken(client);
+    const accessSecret = this.configService.get<string>(
+      ENV_VARS.JWT_ACCESS_SECRET,
+    );
+
+    if (!token || !accessSecret) {
+      client.emit('error', { message: 'Yêu cầu xác thực để nhận thông báo' });
+      client.disconnect(true);
+      return;
+    }
+
+    const user = await verifySocketAccessToken(
+      token,
+      accessSecret,
+      this.jwtService,
+      this.redisService,
+      this.dataSource,
+    );
+
+    if (!user) {
+      client.emit('error', {
+        message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn',
+      });
+      client.disconnect(true);
+      return;
+    }
+
+    // Gắn user đã xác thực vào socket.data và chỉ cho phép join duy nhất room của chính user này
+    client.data.user = user;
+    const room = this.getRoomName(user.id);
+    await client.join(room);
+
+    this.logger.debug(
+      `Client ${client.id} (user #${user.id}) connected & joined ${room}`,
+    );
   }
 
-  handleDisconnect(client: Socket) {
+  handleDisconnect(client: ISocketWithUser): void {
     this.logger.debug(`Client disconnected from notification: ${client.id}`);
   }
 
   @SubscribeMessage('join-notification')
   async handleJoinNotification(
-    @MessageBody() data: { userId: number },
-    @ConnectedSocket() client: Socket,
-  ) {
-    const { userId } = data;
-
-    if (!userId || isNaN(Number(userId))) {
-      client.emit('error', { message: 'userId không hợp lệ' });
+    @ConnectedSocket() client: ISocketWithUser,
+  ): Promise<void> {
+    // SECURITY: Luôn lấy userId từ JWT đã xác thực, tuyệt đối bỏ qua userId do client gửi trong payload
+    const authenticatedUser = client.data.user;
+    if (!authenticatedUser) {
+      client.emit('error', { message: 'Chưa xác thực người dùng' });
+      client.disconnect(true);
       return;
     }
 
-    const room = this.getRoomName(Number(userId));
+    const room = this.getRoomName(authenticatedUser.id);
     await client.join(room);
-
-    this.logger.debug(`Client ${client.id} joined notification room: ${room}`);
-
     client.emit('joined', {
-      userId: Number(userId),
-      message: `Đã join room nhận thông báo cho user #${userId}.`,
+      userId: authenticatedUser.id,
+      message: 'Đã kết nối kênh nhận thông báo của bạn.',
     });
   }
 
   @SubscribeMessage('leave-notification')
   async handleLeaveNotification(
-    @MessageBody() data: { userId: number },
-    @ConnectedSocket() client: Socket,
-  ) {
-    const { userId } = data;
-    const room = this.getRoomName(Number(userId));
+    @ConnectedSocket() client: ISocketWithUser,
+  ): Promise<void> {
+    const authenticatedUser = client.data.user;
+    if (!authenticatedUser) {
+      return;
+    }
+
+    const room = this.getRoomName(authenticatedUser.id);
     await client.leave(room);
-    this.logger.debug(`Client ${client.id} left notification room: ${room}`);
   }
 
   /**
-   * Phát thông báo mới qua WebSocket cho user cụ thể
+   * Phát thông báo mới qua WebSocket vào đúng room riêng của user đích.
    */
   emitNewNotification(userId: number, notification: Notification): void {
     const room = this.getRoomName(userId);

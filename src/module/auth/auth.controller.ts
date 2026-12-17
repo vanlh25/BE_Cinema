@@ -1,83 +1,164 @@
-import { Controller, Post, Body, HttpCode, HttpStatus, UseGuards, Request, Res } from '@nestjs/common';
-import type { Response } from 'express';
-import { AuthService } from './auth.service';
-import { LoginDto } from './dto/login.dto';
-import { RegisterDto } from './dto/register.dto';
-import { ChangePasswordDto, ResetPasswordDto } from './dto/password.dto';
-import { JwtAuthGuard } from 'src/core/security/jwt/jwt-auth.guard';
-import { SendOtpDto } from './dto/otp.dto';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ENV_VARS } from 'src/constants/env.constants';
-import ms from 'ms';
-import type { StringValue } from 'ms';
+import { Throttle } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
+import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
+import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
+import { AuthService, IAuthResponse } from './auth.service';
+import { LoginDto } from './dto/login.dto';
+import { SendOtpDto } from './dto/otp.dto';
+import { ChangePasswordDto, ResetPasswordDto } from './dto/password.dto';
+import { RegisterDto } from './dto/register.dto';
+
+const REFRESH_TOKEN_COOKIE_NAME = 'refreshToken';
+const LEGACY_ACCESS_COOKIE_NAME = 'accessToken';
+const REFRESH_COOKIE_PATH = '/auth';
 
 @Controller('auth')
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly configService: ConfigService,
-  ) { }
+  ) {}
 
-  @Post('login') // POST /auth/login 
+  @Post('login')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() loginDto: LoginDto,
-    @Res({ passthrough: true }) res: Response
-  ) {
-    const result = await this.authService.login(loginDto);
-
-    if (result.success && result.data?.accessToken) {
-      const expiresStr = this.configService.get<StringValue>(ENV_VARS.JWT_ACCESS_EXPIRES_IN) || '7d';
-      res.cookie('accessToken', result.data.accessToken, {
-        httpOnly: true, // Chống XSS (JavaScript không đọc được)
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict', // Chống CSRF
-        maxAge: ms(expiresStr),
-      });
-    }
-
-    return result;
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<IAuthResponse>> {
+    const session = await this.authService.login(loginDto);
+    this.setRefreshTokenCookie(
+      res,
+      session.refreshToken,
+      session.refreshTtlSeconds,
+    );
+    return session.response;
   }
 
-  @Post('send-otp') // POST /auth/send-otp 
+  @Post('send-otp')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async sendOtp(@Body() dto: SendOtpDto) {
+  async sendOtp(@Body() dto: SendOtpDto): Promise<ApiResponse<null>> {
     return this.authService.sendOtp(dto);
   }
 
-  @Post('register') // POST /auth/register 
-  async register(@Body() registerDto: RegisterDto) {
-    return this.authService.register(registerDto);
+  @Post('register')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async register(
+    @Body() registerDto: RegisterDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<IAuthResponse>> {
+    const session = await this.authService.register(registerDto);
+    this.setRefreshTokenCookie(
+      res,
+      session.refreshToken,
+      session.refreshTtlSeconds,
+    );
+    return session.response;
   }
 
-  @Post('forgot-password') // POST /auth/forgot-password
+  @Post('refresh')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async forgotPassword(@Body() dto: ResetPasswordDto) {
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<IAuthResponse>> {
+    const cookies = req.cookies as Record<string, string> | undefined;
+    try {
+      const session = await this.authService.refreshTokens(
+        cookies?.[REFRESH_TOKEN_COOKIE_NAME],
+      );
+      this.setRefreshTokenCookie(
+        res,
+        session.refreshToken,
+        session.refreshTtlSeconds,
+      );
+      return session.response;
+    } catch (error) {
+      // Xóa cookie refreshToken lỗi/hết hạn để trình duyệt không gửi lặp lại
+      this.clearAuthCookies(res);
+      throw error;
+    }
+  }
+
+  @Post('forgot-password')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(
+    @Body() dto: ResetPasswordDto,
+  ): Promise<ApiResponse<null>> {
     return this.authService.forgotPassword(dto);
   }
 
   @UseGuards(JwtAuthGuard)
-  @Post('change-password') // POST /auth/change-password
+  @Post('change-password')
   @HttpCode(HttpStatus.OK)
-  async changePassword(@Request() req, @Body() dto: ChangePasswordDto) {
-    return this.authService.changePassword(req.user.id, dto);
+  async changePassword(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<null>> {
+    const result = await this.authService.changePassword(req.user, dto);
+    this.clearAuthCookies(res);
+    return result;
   }
 
   @UseGuards(JwtAuthGuard)
-  @Post('logout') // POST /auth/logout 
+  @Post('logout')
   @HttpCode(HttpStatus.OK)
   async logout(
-    @Request() req,
-    @Res({ passthrough: true }) res: Response
-  ) {
-    const result = await this.authService.logout(req.user.id);
+    @Req() req: IAuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<null>> {
+    const result = await this.authService.logout(req.user);
+    this.clearAuthCookies(res);
+    return result;
+  }
 
-    res.clearCookie('accessToken', {
+  private isProduction(): boolean {
+    return this.configService.get<string>('NODE_ENV') === 'production';
+  }
+
+  private setRefreshTokenCookie(
+    res: Response,
+    refreshToken: string,
+    ttlSeconds: number,
+  ): void {
+    // Lưu Refresh Token trong HttpOnly Cookie để chống XSS và giới hạn đường dẫn chỉ gửi tới /auth
+    res.cookie(REFRESH_TOKEN_COOKIE_NAME, refreshToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      secure: this.isProduction(),
+      sameSite: 'lax',
+      path: REFRESH_COOKIE_PATH,
+      maxAge: ttlSeconds * 1000,
+    });
+  }
+
+  private clearAuthCookies(res: Response): void {
+    const isProd = this.isProduction();
+    res.clearCookie(REFRESH_TOKEN_COOKIE_NAME, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax',
+      path: REFRESH_COOKIE_PATH,
+    });
+    res.clearCookie(LEGACY_ACCESS_COOKIE_NAME, {
+      httpOnly: true,
+      secure: isProd,
       sameSite: 'strict',
     });
-
-    return result;
   }
 }

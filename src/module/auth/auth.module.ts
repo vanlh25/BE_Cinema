@@ -1,34 +1,50 @@
 import { Module } from '@nestjs/common';
-import { CacheModule } from '@nestjs/cache-manager';
-import { AuthService } from './auth.service';
-import { AuthController } from './auth.controller';
+import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { JwtStrategy } from '../../core/security/jwt/jwt.strategy';
-import { ConfigService } from '@nestjs/config';
-import { ENV_VARS } from 'src/constants/env.constants';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { User } from '../users/entities/user.entity';
+import { ENV_VARS } from '../../constants/env.constants';
+import { JwtStrategy } from '../../core/security/jwt/jwt.strategy';
 import { MailModule } from '../mails/mail.module';
+import { User } from '../users/entities/user.entity';
+import { AuthController } from './auth.controller';
+import { AuthService, parseDurationToSeconds } from './auth.service';
+
+const DEFAULT_ACCESS_EXPIRES_SECONDS = 15 * 60;
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User]),
     PassportModule,
     MailModule,
-    CacheModule.register(),
     JwtModule.registerAsync({
       inject: [ConfigService],
-      useFactory: (configService: ConfigService) => ({
-        secret: configService.get<string>(ENV_VARS.JWT_ACCESS_SECRET),
-        signOptions: {
-          expiresIn: (configService.get<string>(ENV_VARS.JWT_ACCESS_EXPIRES_IN) || '7d') as any,
-        },
-      }),
+      useFactory: (configService: ConfigService) => {
+        const accessSecret = configService.get<string>(
+          ENV_VARS.JWT_ACCESS_SECRET,
+        );
+        if (!accessSecret) {
+          throw new Error(
+            'Thiếu cấu hình JWT_ACCESS_SECRET trong biến môi trường',
+          );
+        }
+
+        const expiresInSeconds = parseDurationToSeconds(
+          configService.get<string>(ENV_VARS.JWT_ACCESS_EXPIRES_IN),
+          DEFAULT_ACCESS_EXPIRES_SECONDS,
+        );
+
+        return {
+          secret: accessSecret,
+          signOptions: {
+            expiresIn: expiresInSeconds,
+          },
+        };
+      },
     }),
   ],
   providers: [AuthService, JwtStrategy],
   controllers: [AuthController],
   exports: [AuthService, JwtModule],
 })
-export class AuthModule { }
+export class AuthModule {}

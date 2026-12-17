@@ -1,276 +1,594 @@
-import { Injectable, HttpStatus, Inject } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
+import { InjectRepository } from '@nestjs/typeorm';
+import * as bcrypt from 'bcrypt';
+import { randomInt, randomUUID } from 'crypto';
+import { Repository } from 'typeorm';
+import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import * as bcrypt from 'bcrypt';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import {
+  IAuthenticatedUser,
+  IJwtPayload,
+} from '../../core/security/jwt/jwt-payload.interface';
+import { MailService } from '../mails/mail.service';
+import { ENotificationType } from '../notification/enums/notification.enum';
+import { RedisService } from '../redis/redis.service';
 import { User } from '../users/entities/user.entity';
+import { EUserRole, EUserStatus } from '../users/enums/user.enum';
 import { LoginDto } from './dto/login.dto';
 import { SendOtpDto } from './dto/otp.dto';
-import { RegisterDto } from './dto/register.dto';
-import { EUserRole } from '../users/enums/user.enum';
-import { MailerService } from '@nestjs-modules/mailer';
 import { ChangePasswordDto, ResetPasswordDto } from './dto/password.dto';
-import { OtpPurpose } from './enums/otp.enum';
-import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import { Cache } from 'cache-manager';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { ENotificationType } from '../notification/enums/notification.enum';
+import { RegisterDto } from './dto/register.dto';
+import { EOtpPurpose } from './enums/otp.enum';
 
-const OTP_TTL = 10 * 60 * 1000;
+export interface IAuthUserResponse {
+  id: number;
+  email: string;
+  fullName: string;
+  role: EUserRole;
+  phone: string | null;
+  status: EUserStatus;
+  loyaltyPoints: number;
+}
+
+export interface IAuthResponse {
+  accessToken: string;
+  user: IAuthUserResponse;
+}
+
+export interface IAuthSessionResult {
+  response: ApiResponse<IAuthResponse>;
+  refreshToken: string;
+  refreshTtlSeconds: number;
+}
+
+const BCRYPT_SALT_ROUNDS = 10;
+const OTP_TTL_SECONDS = 10 * 60;
+const OTP_COOLDOWN_SECONDS = 60;
+const OTP_MAX_ATTEMPTS = 5;
+const DEFAULT_ACCESS_TTL_SECONDS = 15 * 60;
+const DEFAULT_REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Chuyển chuỗi thời hạn kiểu '15m', '1h', '7d', '300s' sang số giây nguyên dương.
+ */
+export function parseDurationToSeconds(
+  rawValue: string | undefined,
+  fallbackSeconds: number,
+): number {
+  if (!rawValue) {
+    return fallbackSeconds;
+  }
+
+  const trimmed = rawValue.trim().toLowerCase();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+
+  const match = /^(\d+)([smhd])$/.exec(trimmed);
+  if (!match) {
+    return fallbackSeconds;
+  }
+
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const multipliers: Record<string, number> = {
+    s: 1,
+    m: 60,
+    h: 3600,
+    d: 86400,
+  };
+
+  return amount * (multipliers[unit] ?? 1);
+}
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
-    private jwtService: JwtService,
-    @InjectRepository(User) private userRepository: Repository<User>,
-    private readonly mailerService: MailerService,
-    @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    @InjectRepository(User)
+    private readonly userRepository: Repository<User>,
+    private readonly mailService: MailService,
+    private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
-  ) { }
+  ) {}
 
-  async login(loginDto: LoginDto): Promise<ApiResponse<any>> {
-    const { email, password } = loginDto;
-    const user = await this.userRepository.findOne({
-      where: { email },
-      select: ['id', 'email', 'password', 'role', 'fullName', 'tokenVersion', 'phone', 'status', 'loyaltyPoints']
-    });
+  /**
+   * Đăng nhập tài khoản, kiểm tra trạng thái khóa và cấp cặp Access + Refresh Token.
+   *
+   * @param loginDto Email và mật khẩu đăng nhập
+   * @returns Phản hồi chứa accessToken/user cùng refreshToken để controller gắn vào HttpOnly Cookie
+   * @throws CustomException (401) Khi sai email hoặc mật khẩu
+   * @throws CustomException (403) Khi tài khoản đã bị khóa
+   */
+  async login(loginDto: LoginDto): Promise<IAuthSessionResult> {
+    // Bước 1: Chuẩn hóa email về chữ thường tránh lỗi phân biệt hoa/thường trên PostgreSQL
+    const normalizedEmail = this.normalizeEmail(loginDto.email);
 
-    if (!user || !(await bcrypt.compare(password, user.password))) {
-      throw new CustomException(HttpStatus.UNAUTHORIZED, 'AUTH_FAILED', 'Tài khoản hoặc mật khẩu không đúng');
+    // Bước 2: Đọc thông tin người dùng kèm password và tokenVersion đang ẩn mặc định
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select([
+        'user.id',
+        'user.email',
+        'user.password',
+        'user.role',
+        'user.fullName',
+        'user.tokenVersion',
+        'user.phone',
+        'user.status',
+        'user.loyaltyPoints',
+      ])
+      .where('user.email = :email', { email: normalizedEmail })
+      .getOne();
+
+    if (!user || !(await bcrypt.compare(loginDto.password, user.password))) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'AUTH_FAILED',
+        'Tài khoản hoặc mật khẩu không đúng',
+      );
     }
 
-    const payload = {
-      userId: user.id,
-      version: user.tokenVersion
-    };
+    // Bước 3: Chặn tài khoản đã bị quản trị viên khóa ngay tại cổng đăng nhập
+    if (user.status === EUserStatus.BLOCKED) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_BLOCKED',
+        'Tài khoản của bạn đã bị khóa, vui lòng liên hệ quản trị viên',
+      );
+    }
 
-    const accessToken = this.jwtService.sign(payload);
+    // Bước 4: Ký cặp token mới, lưu phiên Refresh Token lên Redis và ghi nhận thông báo đăng nhập
+    const { accessToken, refreshToken, refreshTtlSeconds } =
+      await this.issueTokenPair(user);
 
     this.eventEmitter.emit('notification.create', {
       userId: user.id,
       subject: 'Cảnh báo đăng nhập',
       content: 'Tài khoản của bạn vừa đăng nhập thành công vào hệ thống.',
       type: ENotificationType.ACCOUNT,
-      link: '/'
+      link: '/',
     });
 
-    return new ApiResponse(true, 'Đăng nhập thành công', {
-      accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName || '',
-        role: user.role,
-        phone: user.phone || null,
-        status: user.status,
-        loyaltyPoints: user.loyaltyPoints
-      }
-    });
+    return {
+      response: new ApiResponse(true, 'Đăng nhập thành công', {
+        accessToken,
+        user: this.toAuthUserResponse(user),
+      }),
+      refreshToken,
+      refreshTtlSeconds,
+    };
   }
 
-  async register(registerDto: RegisterDto): Promise<ApiResponse<any>> {
-    const { email, password, confirmPassword, otp } = registerDto;
-
-    if (password !== confirmPassword) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED', 'Mật khẩu xác nhận không khớp');
+  /**
+   * Đăng ký tài khoản khách hàng mới sau khi xác thực mã OTP lưu trên Redis.
+   *
+   * @param registerDto Thông tin email, mã OTP và mật khẩu đăng ký
+   * @returns Phiên đăng nhập mới (Access Token + Refresh Token Cookie)
+   * @throws CustomException (400) Khi OTP sai/hết hạn/quá số lần thử hoặc email đã tồn tại
+   */
+  async register(registerDto: RegisterDto): Promise<IAuthSessionResult> {
+    // Bước 1: Chuẩn hóa email và xác nhận mật khẩu trùng khớp
+    const normalizedEmail = this.normalizeEmail(registerDto.email);
+    if (registerDto.password !== registerDto.confirmPassword) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'VALIDATION_FAILED',
+        'Mật khẩu xác nhận không khớp',
+      );
     }
 
-    const record = await this.cacheManager.get<{ otp: string; expiresAt: number; purpose: OtpPurpose }>(email);
-    if (!record) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'OTP_NOT_FOUND', 'Mã OTP không tồn tại hoặc chưa được gửi');
-    }
-    if (Date.now() > record.expiresAt) {
-      await this.cacheManager.del(email);
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'OTP_EXPIRED', 'Mã OTP đã hết hạn');
-    }
-    if (record.otp !== otp) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'OTP_INVALID', 'Mã OTP không chính xác');
-    }
-    if (record.purpose !== OtpPurpose.REGISTER) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'OTP_INVALID_PURPOSE', 'Mã OTP không hợp lệ cho thao tác đăng ký');
-    }
-    await this.cacheManager.del(email);
+    // Bước 2: Xác thực OTP trên Redis (có kiểm soát số lần nhập sai) và xóa OTP sau khi khớp
+    await this.verifyAndConsumeOtp(
+      EOtpPurpose.REGISTER,
+      normalizedEmail,
+      registerDto.otp,
+    );
 
-    const existingUser = await this.userRepository.findOne({ where: { email } });
+    // Bước 3: Kiểm tra email chưa bị đăng ký trước khi mã hóa mật khẩu và tạo tài khoản
+    const existingUser = await this.userRepository.findOne({
+      where: { email: normalizedEmail },
+    });
     if (existingUser) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'USER_EXISTS', 'Email đã được sử dụng');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'USER_EXISTS',
+        'Email đã được sử dụng',
+      );
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
+    const hashedPassword = await bcrypt.hash(
+      registerDto.password,
+      BCRYPT_SALT_ROUNDS,
+    );
     const newUser = this.userRepository.create({
-      email,
+      email: normalizedEmail,
       password: hashedPassword,
-      fullName: email.split('@')[0],
+      fullName: normalizedEmail.split('@')[0],
       role: EUserRole.CUSTOMER,
+      status: EUserStatus.ACTIVE,
       tokenVersion: 0,
     });
-
     const savedUser = await this.userRepository.save(newUser);
 
-    const payload = {
-      userId: savedUser.id,
-      version: savedUser.tokenVersion
-    };
-
-    const accessToken = this.jwtService.sign(payload);
+    // Bước 4: Cấp cặp token mới nhất quán với luồng login và phát thông báo chào mừng
+    const { accessToken, refreshToken, refreshTtlSeconds } =
+      await this.issueTokenPair(savedUser);
 
     this.eventEmitter.emit('notification.create', {
       userId: savedUser.id,
-      subject: 'Chào mừng bạn đến với CINEPLEX',
-      content: 'Cảm ơn bạn đã đăng ký tài khoản. Chúc bạn có những trải nghiệm xem phim tuyệt vời!',
+      subject: 'Chào mừng bạn đến với Cinema Booking',
+      content:
+        'Cảm ơn bạn đã đăng ký tài khoản. Chúc bạn có những trải nghiệm xem phim tuyệt vời!',
       type: ENotificationType.SYSTEM,
       link: '/profile',
     });
 
-    return new ApiResponse(true, 'Đăng ký thành công', {
-      accessToken,
-      user: {
-        id: savedUser.id,
-        email: savedUser.email,
-        fullName: savedUser.fullName || '',
-        role: savedUser.role,
-        status: savedUser.status,
-        loyaltyPoints: savedUser.loyaltyPoints
-      }
-    });
+    return {
+      response: new ApiResponse(true, 'Đăng ký thành công', {
+        accessToken,
+        user: this.toAuthUserResponse(savedUser),
+      }),
+      refreshToken,
+      refreshTtlSeconds,
+    };
   }
 
+  /**
+   * Tạo mã OTP 6 chữ số an toàn bằng crypto.randomInt, lưu Redis kèm cooldown chống spam và gửi email.
+   *
+   * @param dto Email người nhận và mục đích (REGISTER / FORGOT_PASSWORD)
+   * @returns Phản hồi thành công sau khi gửi email OTP
+   * @throws CustomException (400/429/500) Khi email không hợp lệ, đang trong cooldown hoặc gửi mail lỗi
+   */
   async sendOtp(dto: SendOtpDto): Promise<ApiResponse<null>> {
-    const { email } = dto;
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + OTP_TTL;
+    const normalizedEmail = this.normalizeEmail(dto.email);
 
-    await this.cacheManager.set(email, { otp: generatedOtp, expiresAt, purpose: dto.purpose }, OTP_TTL + 5 * 60 * 1000);
+    // Bước 1: Chặn gửi lặp OTP quá nhanh trong khoảng cooldown 60 giây
+    const isCoolingDown = await this.redisService.isOtpCooldownActive(
+      dto.purpose,
+      normalizedEmail,
+    );
+    if (isCoolingDown) {
+      throw new CustomException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'OTP_COOLDOWN',
+        `Vui lòng chờ ${OTP_COOLDOWN_SECONDS} giây trước khi yêu cầu mã OTP mới`,
+      );
+    }
 
-    if (dto.purpose === OtpPurpose.REGISTER) {
-      const existingUser = await this.userRepository.findOne({ where: { email } });
-      if (existingUser) {
-        throw new CustomException(HttpStatus.BAD_REQUEST, 'EMAIL_EXISTS', 'Email đã được sử dụng');
-      }
-    } else if (dto.purpose === OtpPurpose.FORGOT_PASSWORD) {
-      const existingUser = await this.userRepository.findOne({ where: { email } });
+    // Bước 2: Kiểm tra điều kiện email TRƯỚC khi ghi đè OTP lên Redis để tránh kẻ xấu phá mã người khác
+    const existingUser = await this.userRepository.findOne({
+      where: { email: normalizedEmail },
+    });
+
+    if (dto.purpose === EOtpPurpose.REGISTER && existingUser) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'EMAIL_EXISTS',
+        'Email đã được sử dụng',
+      );
+    }
+
+    if (dto.purpose === EOtpPurpose.FORGOT_PASSWORD) {
       if (!existingUser) {
-        throw new CustomException(HttpStatus.BAD_REQUEST, 'USER_NOT_FOUND', 'Email không tồn tại');
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'USER_NOT_FOUND',
+          'Email không tồn tại trong hệ thống',
+        );
+      }
+      if (existingUser.status === EUserStatus.BLOCKED) {
+        throw new CustomException(
+          HttpStatus.FORBIDDEN,
+          'ACCOUNT_BLOCKED',
+          'Tài khoản đã bị khóa, không thể đặt lại mật khẩu',
+        );
       }
     }
 
+    // Bước 3: Sinh mã 6 chữ số an toàn mật mã, lưu Redis theo từng mục đích và gửi email
+    const generatedOtp = String(randomInt(100000, 1000000));
+    await this.redisService.setOtp(
+      dto.purpose,
+      normalizedEmail,
+      generatedOtp,
+      OTP_TTL_SECONDS,
+    );
+
+    const subject =
+      dto.purpose === EOtpPurpose.REGISTER
+        ? 'Mã OTP đăng ký tài khoản - Cinema Booking'
+        : 'Mã OTP đặt lại mật khẩu - Cinema Booking';
+    const title =
+      dto.purpose === EOtpPurpose.REGISTER
+        ? 'Xác thực đăng ký tài khoản'
+        : 'Xác thực đặt lại mật khẩu';
+
     try {
-      const subject = dto.purpose === OtpPurpose.REGISTER ? 'Mã OTP đăng ký - QLDA' : 'Mã OTP quên mật khẩu - QLDA';
-      const text = `Chào bạn, đây là mã xác thực để truy cập vào QLDA: ${generatedOtp}. Mã này có hiệu lực trong 10 phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.`;
-      const html = `
-        <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 500px; margin: 0 auto; border: 1px solid #eeeeee; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
-          <div style="background-color: #2d89ef; padding: 20px; text-align: center;">
-            <h2 style="color: #ffffff; margin: 0; font-size: 24px;">Xác thực QLDA</h2>
-          </div>
-          
-          <div style="padding: 30px; line-height: 1.6; color: #333333; text-align: center;">
-            <p style="margin-top: 0; font-size: 16px;">Chào bạn, đây là mã xác thực để truy cập vào QLDA:</p>
-            
-            <div style="background-color: #f0f7ff; border: 1px dashed #2d89ef; padding: 15px; margin: 20px 0; border-radius: 8px;">
-              <span style="font-size: 32px; font-weight: bold; color: #2d89ef; letter-spacing: 5px;">${generatedOtp}</span>
-            </div>
-            
-            <p style="font-size: 14px; color: #777777; margin-bottom: 0;">
-              Mã này có hiệu lực trong <b style="color: #333;">10 phút</b>.<br>
-              Vui lòng không chia sẻ mã này cho bất kỳ ai.
-            </p>
-          </div>
-          
-          <div style="background-color: #fafafa; padding: 15px; text-align: center; border-top: 1px solid #eeeeee;">
-            <span style="font-size: 12px; color: #aaaaaa;">&copy; 2026 QLDA Team. All rights reserved.</span>
-          </div>
-        </div>
-      `;
-      await this.mailerService.sendMail({
-        to: email,
-        subject: subject,
-        text: text,
-        html: html,
-      });
+      await this.mailService.sendOtpEmail(
+        normalizedEmail,
+        generatedOtp,
+        subject,
+        title,
+        OTP_TTL_SECONDS / 60,
+      );
+      await this.redisService.setOtpCooldown(
+        dto.purpose,
+        normalizedEmail,
+        OTP_COOLDOWN_SECONDS,
+      );
     } catch (error) {
-      console.error('Mail send error:', error);
-      throw new CustomException(HttpStatus.INTERNAL_SERVER_ERROR, 'MAIL_ERROR', 'Không thể gửi email OTP, vui lòng thử lại sau.');
+      // Xóa OTP vừa lưu nếu SMTP gửi thất bại để người dùng có thể yêu cầu lại ngay
+      await this.redisService.deleteOtp(dto.purpose, normalizedEmail);
+      this.logger.error(
+        `Gửi email OTP thất bại cho ${normalizedEmail}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new CustomException(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        'MAIL_ERROR',
+        'Không thể gửi email OTP, vui lòng thử lại sau',
+      );
     }
 
     return new ApiResponse(true, 'Gửi OTP thành công', null);
   }
 
-  async verifyOtp(dto: ResetPasswordDto): Promise<ApiResponse<null>> {
-    const { email, otp } = dto;
-    const record = await this.cacheManager.get<{ otp: string; expiresAt: number; purpose: OtpPurpose }>(email);
-    if (!record) {
-      return new ApiResponse(false, 'Mã OTP không tồn tại hoặc chưa được gửi', null);
+  /**
+   * Xoay vòng Refresh Token (rotation) từ HttpOnly Cookie để cấp cặp token mới an toàn.
+   *
+   * @param refreshToken Chuỗi Refresh Token đọc từ Cookie
+   * @returns Cặp Access Token + Refresh Token mới
+   * @throws CustomException (401/403) Khi Refresh Token không hợp lệ, đã thu hồi hoặc tài khoản bị khóa
+   */
+  async refreshTokens(
+    refreshToken: string | undefined,
+  ): Promise<IAuthSessionResult> {
+    if (!refreshToken) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'MISSING_REFRESH_TOKEN',
+        'Phiên làm việc đã hết hạn, vui lòng đăng nhập lại',
+      );
     }
-    if (Date.now() > record.expiresAt) {
-      await this.cacheManager.del(email);
-      return new ApiResponse(false, 'Mã OTP đã hết hạn', null);
+
+    // Bước 1: Giải mã và xác minh chữ ký Refresh Token bằng JWT_REFRESH_SECRET
+    const refreshSecret = this.getRefreshSecret();
+    let payload: IJwtPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<IJwtPayload>(refreshToken, {
+        secret: refreshSecret,
+      });
+    } catch {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'INVALID_REFRESH_TOKEN',
+        'Phiên làm việc không hợp lệ hoặc đã hết hạn',
+      );
     }
-    if (record.otp !== otp) {
-      return new ApiResponse(false, 'Mã OTP không chính xác', null);
+
+    if (
+      !payload.userId ||
+      !payload.jti ||
+      payload.tokenType !== 'refresh'
+    ) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'INVALID_REFRESH_TOKEN',
+        'Refresh token không hợp lệ',
+      );
     }
-    if (record.purpose !== OtpPurpose.FORGOT_PASSWORD) {
-      return new ApiResponse(false, 'Mã OTP không hợp lệ cho thao tác lấy lại mật khẩu', null);
+
+    // Bước 2: Đối chiếu Refresh Token còn tồn tại trong whitelist trên Redis hay không
+    const isTokenActive = await this.redisService.hasRefreshToken(
+      payload.userId,
+      payload.jti,
+    );
+    if (!isTokenActive) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'REFRESH_TOKEN_REVOKED',
+        'Phiên làm việc đã bị thu hồi, vui lòng đăng nhập lại',
+      );
     }
-    return new ApiResponse(true, 'Xác thực OTP hợp lệ', null);
+
+    // Bước 3: Kiểm tra tài khoản trong PostgreSQL vẫn khớp tokenVersion và không bị khóa
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select([
+        'user.id',
+        'user.email',
+        'user.role',
+        'user.fullName',
+        'user.tokenVersion',
+        'user.phone',
+        'user.status',
+        'user.loyaltyPoints',
+      ])
+      .where('user.id = :id', { id: payload.userId })
+      .getOne();
+
+    if (!user || user.tokenVersion !== payload.version) {
+      await this.redisService.revokeRefreshToken(payload.userId, payload.jti);
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'SESSION_EXPIRED',
+        'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại',
+      );
+    }
+
+    if (user.status === EUserStatus.BLOCKED) {
+      await this.redisService.revokeAllUserRefreshTokens(user.id);
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_BLOCKED',
+        'Tài khoản của bạn đã bị khóa, vui lòng liên hệ quản trị viên',
+      );
+    }
+
+    // Bước 4: Xóa Refresh Token cũ (rotation) và cấp cặp token mới
+    await this.redisService.revokeRefreshToken(user.id, payload.jti);
+    const {
+      accessToken,
+      refreshToken: newRefreshToken,
+      refreshTtlSeconds,
+    } = await this.issueTokenPair(user);
+
+    return {
+      response: new ApiResponse(true, 'Làm mới phiên đăng nhập thành công', {
+        accessToken,
+        user: this.toAuthUserResponse(user),
+      }),
+      refreshToken: newRefreshToken,
+      refreshTtlSeconds,
+    };
   }
 
+  /**
+   * Đặt lại mật khẩu qua mã OTP và tự động thu hồi toàn bộ phiên đăng nhập cũ.
+   *
+   * @param dto Email, mã OTP và mật khẩu mới
+   * @returns Phản hồi đặt lại mật khẩu thành công
+   */
   async forgotPassword(dto: ResetPasswordDto): Promise<ApiResponse<null>> {
-    const { email, otp, confirmPassword } = dto;
-    const record = await this.cacheManager.get<{ otp: string; expiresAt: number; purpose: OtpPurpose }>(email);
-    if (!record || record.otp !== otp || record.purpose !== OtpPurpose.FORGOT_PASSWORD || Date.now() > record.expiresAt) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'OTP_INVALID', 'Mã OTP không hợp lệ hoặc đã hết hạn');
+    const normalizedEmail = this.normalizeEmail(dto.email);
+
+    // Bước 1: Kiểm tra OTP quên mật khẩu trên Redis và tiêu thụ ngay sau khi hợp lệ
+    await this.verifyAndConsumeOtp(
+      EOtpPurpose.FORGOT_PASSWORD,
+      normalizedEmail,
+      dto.otp,
+    );
+
+    // Bước 2: Tìm tài khoản và đảm bảo tài khoản còn tồn tại, chưa bị khóa
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select(['user.id', 'user.status', 'user.tokenVersion'])
+      .where('user.email = :email', { email: normalizedEmail })
+      .getOne();
+
+    if (!user) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy tài khoản tương ứng',
+      );
     }
 
-    await this.cacheManager.del(email);
-    const hashedPassword = await bcrypt.hash(confirmPassword, 10);
-    await this.userRepository.update({ email }, { password: hashedPassword });
-
-    const updatedUser = await this.userRepository.findOne({ where: { email } });
-    if (updatedUser) {
-      this.eventEmitter.emit('notification.create', {
-        userId: updatedUser.id,
-        subject: 'Lấy lại mật khẩu',
-        content: 'Mật khẩu của bạn vừa được đặt lại thành công. Vui lòng đăng nhập lại.',
-        type: ENotificationType.ACCOUNT,
-      });
+    if (user.status === EUserStatus.BLOCKED) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_BLOCKED',
+        'Tài khoản đã bị khóa, không thể đặt lại mật khẩu',
+      );
     }
+
+    // Bước 3: Cập nhật mật khẩu mới, tăng tokenVersion và thu hồi toàn bộ Refresh Token trên Redis
+    const hashedPassword = await bcrypt.hash(
+      dto.newPassword,
+      BCRYPT_SALT_ROUNDS,
+    );
+    await this.userRepository.update(
+      { id: user.id },
+      {
+        password: hashedPassword,
+        tokenVersion: user.tokenVersion + 1,
+      },
+    );
+    await this.redisService.revokeAllUserRefreshTokens(user.id);
+
+    this.eventEmitter.emit('notification.create', {
+      userId: user.id,
+      subject: 'Đặt lại mật khẩu thành công',
+      content:
+        'Mật khẩu của bạn vừa được đặt lại thành công. Toàn bộ phiên cũ đã được đăng xuất.',
+      type: ENotificationType.ACCOUNT,
+    });
 
     return new ApiResponse(true, 'Đặt lại mật khẩu thành công', null);
   }
 
-  async changePassword(userId: number, dto: ChangePasswordDto): Promise<ApiResponse<null>> {
+  /**
+   * Đổi mật khẩu cho người dùng đang đăng nhập và thu hồi toàn bộ token cũ trên Redis + DB.
+   *
+   * @param currentUser Thông tin phiên hiện tại lấy từ JWT
+   * @param dto Mật khẩu cũ và mật khẩu mới
+   * @returns Phản hồi đổi mật khẩu thành công
+   */
+  async changePassword(
+    currentUser: IAuthenticatedUser,
+    dto: ChangePasswordDto,
+  ): Promise<ApiResponse<null>> {
     if (dto.newPassword !== dto.confirmPassword) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED', 'Mật khẩu xác nhận không khớp');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'VALIDATION_FAILED',
+        'Mật khẩu xác nhận không khớp',
+      );
     }
 
     if (dto.oldPassword === dto.newPassword) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED', 'Mật khẩu mới phải khác mật khẩu cũ');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'VALIDATION_FAILED',
+        'Mật khẩu mới phải khác mật khẩu cũ',
+      );
     }
 
-    const user = await this.userRepository.findOne({
-      where: { id: userId },
-      select: ['id', 'password'],
-    });
+    // Bước 1: Đọc mật khẩu hiện tại và tokenVersion từ PostgreSQL
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select(['user.id', 'user.password', 'user.tokenVersion'])
+      .where('user.id = :id', { id: currentUser.id })
+      .getOne();
 
     if (!user) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'USER_NOT_FOUND', 'Không tìm thấy người dùng');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy người dùng',
+      );
     }
 
-    const isOldPasswordValid = await bcrypt.compare(dto.oldPassword, user.password);
+    const isOldPasswordValid = await bcrypt.compare(
+      dto.oldPassword,
+      user.password,
+    );
     if (!isOldPasswordValid) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PASSWORD_INVALID', 'Mật khẩu cũ không đúng');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PASSWORD_INVALID',
+        'Mật khẩu cũ không đúng',
+      );
     }
 
-    const hashedPassword = await bcrypt.hash(dto.newPassword, 10);
-    await this.userRepository.update({ id: userId }, { password: hashedPassword });
+    // Bước 2: Lưu mật khẩu mới, tăng tokenVersion và blacklist token hiện tại + xóa mọi Refresh Token
+    const hashedPassword = await bcrypt.hash(
+      dto.newPassword,
+      BCRYPT_SALT_ROUNDS,
+    );
+    await this.userRepository.update(
+      { id: user.id },
+      {
+        password: hashedPassword,
+        tokenVersion: user.tokenVersion + 1,
+      },
+    );
+    await this.revokeActiveSession(currentUser);
 
     this.eventEmitter.emit('notification.create', {
-      userId,
+      userId: user.id,
       subject: 'Đổi mật khẩu thành công',
-      content: 'Mật khẩu của bạn đã được thay đổi. Nếu không phải bạn, vui lòng liên hệ ngay bộ phận hỗ trợ.',
+      content:
+        'Mật khẩu của bạn đã được thay đổi. Vui lòng đăng nhập lại bằng mật khẩu mới.',
       type: ENotificationType.ACCOUNT,
       link: '/profile',
     });
@@ -278,8 +596,161 @@ export class AuthService {
     return new ApiResponse(true, 'Đổi mật khẩu thành công', null);
   }
 
-  async logout(userId: number): Promise<ApiResponse<null>> {
-    await this.userRepository.increment({ id: userId }, 'tokenVersion', 1);
+  /**
+   * Đăng xuất: tăng tokenVersion, đưa Access Token hiện tại vào Redis blacklist và xóa mọi Refresh Token.
+   *
+   * @param currentUser Thông tin phiên hiện tại từ JWT
+   * @returns Phản hồi đăng xuất thành công
+   */
+  async logout(currentUser: IAuthenticatedUser): Promise<ApiResponse<null>> {
+    await this.userRepository.increment(
+      { id: currentUser.id },
+      'tokenVersion',
+      1,
+    );
+    await this.revokeActiveSession(currentUser);
+
     return new ApiResponse(true, 'Đăng xuất thành công', null);
+  }
+
+  // ─── Private Helpers ─────────────────────────────────────────────────
+
+  private normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
+  }
+
+  private getAccessTtlSeconds(): number {
+    return parseDurationToSeconds(
+      this.configService.get<string>(ENV_VARS.JWT_ACCESS_EXPIRES_IN),
+      DEFAULT_ACCESS_TTL_SECONDS,
+    );
+  }
+
+  private getRefreshTtlSeconds(): number {
+    return parseDurationToSeconds(
+      this.configService.get<string>(ENV_VARS.JWT_REFRESH_EXPIRES_IN),
+      DEFAULT_REFRESH_TTL_SECONDS,
+    );
+  }
+
+  private getRefreshSecret(): string {
+    const secret = this.configService.get<string>(ENV_VARS.JWT_REFRESH_SECRET);
+    if (!secret) {
+      throw new CustomException(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        'AUTH_CONFIG_ERROR',
+        'Thiếu cấu hình bảo mật Refresh Token',
+      );
+    }
+    return secret;
+  }
+
+  private async issueTokenPair(user: User): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    refreshTtlSeconds: number;
+  }> {
+    const accessTtlSeconds = this.getAccessTtlSeconds();
+    const refreshTtlSeconds = this.getRefreshTtlSeconds();
+    const accessJti = randomUUID();
+    const refreshJti = randomUUID();
+
+    const accessPayload: IJwtPayload = {
+      userId: user.id,
+      version: user.tokenVersion,
+      jti: accessJti,
+      tokenType: 'access',
+    };
+    const refreshPayload: IJwtPayload = {
+      userId: user.id,
+      version: user.tokenVersion,
+      jti: refreshJti,
+      tokenType: 'refresh',
+    };
+
+    const accessToken = this.jwtService.sign(accessPayload, {
+      expiresIn: accessTtlSeconds,
+    });
+    const refreshToken = this.jwtService.sign(refreshPayload, {
+      secret: this.getRefreshSecret(),
+      expiresIn: refreshTtlSeconds,
+    });
+
+    await this.redisService.saveRefreshToken(
+      user.id,
+      refreshJti,
+      refreshTtlSeconds,
+    );
+
+    return { accessToken, refreshToken, refreshTtlSeconds };
+  }
+
+  private async revokeActiveSession(
+    currentUser: IAuthenticatedUser,
+  ): Promise<void> {
+    if (currentUser.jti) {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const remainingSeconds = currentUser.tokenExp
+        ? Math.max(currentUser.tokenExp - nowSeconds, 1)
+        : this.getAccessTtlSeconds();
+      await this.redisService.blacklistAccessToken(
+        currentUser.jti,
+        remainingSeconds,
+      );
+    }
+
+    await this.redisService.revokeAllUserRefreshTokens(currentUser.id);
+  }
+
+  private async verifyAndConsumeOtp(
+    purpose: EOtpPurpose,
+    normalizedEmail: string,
+    inputOtp: string,
+  ): Promise<void> {
+    const storedOtp = await this.redisService.getOtp(purpose, normalizedEmail);
+    if (!storedOtp) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'OTP_EXPIRED',
+        'Mã OTP không tồn tại hoặc đã hết hạn',
+      );
+    }
+
+    if (storedOtp !== inputOtp.trim()) {
+      const attempts = await this.redisService.incrementOtpAttempts(
+        purpose,
+        normalizedEmail,
+        OTP_TTL_SECONDS,
+      );
+      // Hủy mã OTP ngay lập tức khi nhập sai vượt quá 5 lần để chống brute-force
+      if (attempts >= OTP_MAX_ATTEMPTS) {
+        await this.redisService.deleteOtp(purpose, normalizedEmail);
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'OTP_MAX_ATTEMPTS',
+          'Bạn đã nhập sai OTP quá nhiều lần, vui lòng yêu cầu mã mới',
+        );
+      }
+
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'OTP_INVALID',
+        'Mã OTP không chính xác',
+      );
+    }
+
+    await this.redisService.deleteOtp(purpose, normalizedEmail);
+  }
+
+  private toAuthUserResponse(user: User): IAuthUserResponse {
+    return {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName || '',
+      role: user.role,
+      phone: user.phone ?? null,
+      status: user.status,
+      loyaltyPoints: user.loyaltyPoints,
+    };
   }
 }

@@ -1,10 +1,11 @@
-import { IsEmail, IsEnum } from 'class-validator';
-import { OtpPurpose } from '../enums/otp.enum';
+import { IsEmail, IsEnum, IsNotEmpty } from 'class-validator';
+import { EOtpPurpose } from '../enums/otp.enum';
 
 export class SendOtpDto {
-  @IsEmail()
+  @IsEmail({}, { message: 'Email không hợp lệ' })
+  @IsNotEmpty({ message: 'Vui lòng nhập email' })
   email: string;
 
-  @IsEnum(OtpPurpose)
-  purpose: OtpPurpose;
+  @IsEnum(EOtpPurpose, { message: 'Mục đích gửi OTP không hợp lệ' })
+  purpose: EOtpPurpose;
 }

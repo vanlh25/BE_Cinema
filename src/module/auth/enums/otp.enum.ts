@@ -1,4 +1,4 @@
-export enum OtpPurpose {
+export enum EOtpPurpose {
   REGISTER = 'REGISTER',
   FORGOT_PASSWORD = 'FORGOT_PASSWORD',
 }
