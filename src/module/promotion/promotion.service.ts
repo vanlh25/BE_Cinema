@@ -1,52 +1,106 @@
-import { Injectable, HttpStatus } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Promotion } from './entities/promotion.entity';
-import { CreatePromotionDto, UpdatePromotionDto, CheckPromotionDto } from './dto/promotion.dto';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
+import { Booking } from '../booking/entities/booking.entity';
+import { HOME_CACHE_KEY } from '../home/home.service';
+import { Movie } from '../movie/entities/movie.entity';
+import { RedisService } from '../redis/redis.service';
+import {
+  CheckPromotionDto,
+  CreatePromotionDto,
+  UpdatePromotionDto,
+} from './dto/promotion.dto';
+import { Promotion } from './entities/promotion.entity';
+import { EDiscountType } from './enums/promotion.enum';
 
-import { EventEmitter2 } from '@nestjs/event-emitter';
+export interface ICheckedPromotionResponse {
+  id: number;
+  code: string;
+  discountType: EDiscountType;
+  discountValue: number;
+  description: string;
+  movieId: number | null;
+}
+
+const VIETNAM_OFFSET = '+07:00';
+const MAX_PERCENTAGE_DISCOUNT = 100;
 
 @Injectable()
 export class PromotionService {
   constructor(
     @InjectRepository(Promotion)
     private readonly promotionRepository: Repository<Promotion>,
+    @InjectRepository(Movie)
+    private readonly movieRepository: Repository<Movie>,
+    @InjectRepository(Booking)
+    private readonly bookingRepository: Repository<Booking>,
+    private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(dto: CreatePromotionDto): Promise<ApiResponse<Promotion>> {
-    const existing = await this.promotionRepository.findOne({ where: { code: dto.code } });
+    const normalizedCode = dto.code.trim().toUpperCase();
+    this.validateDiscountRules(dto.discountType, dto.discountValue);
+    this.validateDateRange(dto.startDate, dto.endDate);
+
+    const existing = await this.promotionRepository.findOne({
+      where: { code: normalizedCode },
+    });
     if (existing) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_CODE_EXISTS', 'Mã khuyến mãi đã tồn tại');
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'PROMOTION_CODE_EXISTS',
+        'Mã khuyến mãi đã tồn tại',
+      );
     }
+
+    if (dto.movieId) {
+      await this.assertMovieExists(dto.movieId);
+    }
+
     const promotion = this.promotionRepository.create({
       ...dto,
+      code: normalizedCode,
       isActive: dto.isActive ?? true,
       usedCount: 0,
     });
     const saved = await this.promotionRepository.save(promotion);
+    await this.invalidateHomeCache();
 
     if (saved.isActive) {
-      this.eventEmitter.emit('promotion.created', saved);
+      this.eventEmitter.emit('promotion.created', {
+        code: saved.code,
+        discountType: saved.discountType,
+        discountValue: saved.discountValue,
+      });
     }
 
     return new ApiResponse(true, 'Tạo khuyến mãi thành công', saved);
   }
 
-  async findAll(page: number = 1, pageSize: number = 10): Promise<ApiResponse<Promotion[]>> {
+  async findAll(query: PaginationQueryDto): Promise<ApiResponse<Promotion[]>> {
+    const { page, pageSize } = query;
     const skip = (page - 1) * pageSize;
-    const [promotions, totalItems] = await this.promotionRepository.findAndCount({
-      skip,
-      take: pageSize,
-      order: { id: 'DESC' },
-      relations: ['movie'],
-    });
+
+    const [promotions, totalItems] =
+      await this.promotionRepository.findAndCount({
+        skip,
+        take: pageSize,
+        order: { id: 'DESC' },
+        relations: ['movie'],
+      });
     const totalPages = Math.ceil(totalItems / pageSize);
-    const response = new ApiResponse(true, 'Lấy danh sách khuyến mãi thành công', promotions);
-    response.pagination = { page: Number(page), pageSize: Number(pageSize), totalItems, totalPages };
-    return response;
+
+    return new ApiResponse(
+      true,
+      'Lấy danh sách khuyến mãi thành công',
+      promotions,
+      { page, pageSize, totalItems, totalPages },
+    );
   }
 
   async findOne(id: number): Promise<ApiResponse<Promotion>> {
@@ -55,58 +109,167 @@ export class PromotionService {
       relations: ['movie'],
     });
     if (!promotion) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'PROMOTION_NOT_FOUND', 'Không tìm thấy khuyến mãi');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'PROMOTION_NOT_FOUND',
+        'Không tìm thấy khuyến mãi',
+      );
     }
-    return new ApiResponse(true, 'Lấy thông tin khuyến mãi thành công', promotion);
+    return new ApiResponse(
+      true,
+      'Lấy thông tin khuyến mãi thành công',
+      promotion,
+    );
   }
 
-  async update(id: number, dto: UpdatePromotionDto): Promise<ApiResponse<Promotion>> {
+  async update(
+    id: number,
+    dto: UpdatePromotionDto,
+  ): Promise<ApiResponse<Promotion>> {
     const promotion = await this.promotionRepository.findOne({ where: { id } });
     if (!promotion) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'PROMOTION_NOT_FOUND', 'Không tìm thấy khuyến mãi');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'PROMOTION_NOT_FOUND',
+        'Không tìm thấy khuyến mãi',
+      );
     }
-    Object.assign(promotion, dto);
+
+    const nextCode = dto.code ? dto.code.trim().toUpperCase() : promotion.code;
+    if (nextCode !== promotion.code) {
+      const conflict = await this.promotionRepository.findOne({
+        where: { code: nextCode },
+      });
+      if (conflict && conflict.id !== id) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'PROMOTION_CODE_EXISTS',
+          'Mã khuyến mãi đã tồn tại',
+        );
+      }
+    }
+
+    const nextType = dto.discountType ?? promotion.discountType;
+    const nextValue = dto.discountValue ?? promotion.discountValue;
+    this.validateDiscountRules(nextType, nextValue);
+
+    const nextStart = dto.startDate ?? promotion.startDate;
+    const nextEnd = dto.endDate ?? promotion.endDate;
+    this.validateDateRange(nextStart, nextEnd);
+
+    if (dto.movieId) {
+      await this.assertMovieExists(dto.movieId);
+    }
+
+    promotion.code = nextCode;
+    promotion.discountType = nextType;
+    promotion.discountValue = nextValue;
+    if (dto.description !== undefined) promotion.description = dto.description;
+    if (dto.movieId !== undefined) {
+      promotion.movieId = dto.movieId ?? (null as unknown as number);
+    }
+    if (dto.startDate !== undefined) {
+      promotion.startDate = new Date(dto.startDate);
+    }
+    if (dto.endDate !== undefined) {
+      promotion.endDate = new Date(dto.endDate);
+    }
+    if (dto.maxUsage !== undefined) {
+      promotion.maxUsage = dto.maxUsage ?? (null as unknown as number);
+    }
+    if (dto.isActive !== undefined) promotion.isActive = dto.isActive;
+
     const updated = await this.promotionRepository.save(promotion);
+    await this.invalidateHomeCache();
     return new ApiResponse(true, 'Cập nhật khuyến mãi thành công', updated);
   }
 
   async remove(id: number): Promise<ApiResponse<null>> {
     const promotion = await this.promotionRepository.findOne({ where: { id } });
     if (!promotion) {
-      throw new CustomException(HttpStatus.NOT_FOUND, 'PROMOTION_NOT_FOUND', 'Không tìm thấy khuyến mãi');
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'PROMOTION_NOT_FOUND',
+        'Không tìm thấy khuyến mãi',
+      );
     }
+
+    const usedInBookings = await this.bookingRepository.count({
+      where: { promotionId: id },
+    });
+    if (usedInBookings > 0) {
+      // Vô hiệu hóa mềm khi mã đã từng gắn với đơn đặt vé để không vỡ khóa ngoại PostgreSQL
+      promotion.isActive = false;
+      await this.promotionRepository.save(promotion);
+      await this.invalidateHomeCache();
+      return new ApiResponse(
+        true,
+        'Mã khuyến mãi đã được sử dụng trong đơn hàng nên đã chuyển sang ngừng hoạt động',
+        null,
+      );
+    }
+
     await this.promotionRepository.remove(promotion);
-    return new ApiResponse(true, 'Xóa khuyến mãi thành công');
+    await this.invalidateHomeCache();
+    return new ApiResponse(true, 'Xóa khuyến mãi thành công', null);
   }
 
-  async checkPromotion(dto: CheckPromotionDto): Promise<ApiResponse<any>> {
+  /**
+   * Kiểm tra tính hợp lệ của mã khuyến mãi: còn hoạt động, trong khung ngày Việt Nam
+   * (tới hết 23:59:59.999 ngày endDate), còn lượt dùng và khớp phim (nếu ràng buộc phim).
+   */
+  async checkPromotion(
+    dto: CheckPromotionDto,
+  ): Promise<ApiResponse<ICheckedPromotionResponse>> {
+    const normalizedCode = dto.code.trim().toUpperCase();
     const promotion = await this.promotionRepository.findOne({
-      where: { code: dto.code },
+      where: { code: normalizedCode },
       relations: ['movie'],
     });
 
     if (!promotion) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_NOT_FOUND', 'Mã khuyến mãi không tồn tại');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_NOT_FOUND',
+        'Mã khuyến mãi không tồn tại',
+      );
     }
 
     if (!promotion.isActive) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_INACTIVE', 'Mã khuyến mãi không còn hoạt động');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_INACTIVE',
+        'Mã khuyến mãi không còn hoạt động',
+      );
     }
 
+    // So sánh ngày hiệu lực theo giờ Việt Nam để không hết hạn sớm mất ngày cuối cùng
     const now = new Date();
-    const startDate = new Date(promotion.startDate);
-    const endDate = new Date(promotion.endDate);
-
-    if (now < startDate || now > endDate) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_EXPIRED', 'Mã khuyến mãi đã hết hạn hoặc chưa bắt đầu');
+    const startBound = this.parseDateStartVN(promotion.startDate);
+    const endBound = this.parseDateEndVN(promotion.endDate);
+    if (now < startBound || now > endBound) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_EXPIRED',
+        'Mã khuyến mãi đã hết hạn hoặc chưa đến thời gian áp dụng',
+      );
     }
 
     if (promotion.maxUsage && promotion.usedCount >= promotion.maxUsage) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_MAX_USAGE', 'Mã khuyến mãi đã hết lượt sử dụng');
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_MAX_USAGE',
+        'Mã khuyến mãi đã hết lượt sử dụng',
+      );
     }
 
-    if (promotion.movieId && dto.movieId && promotion.movieId !== dto.movieId) {
-      throw new CustomException(HttpStatus.BAD_REQUEST, 'PROMOTION_MOVIE_MISMATCH', 'Mã khuyến mãi không áp dụng cho phim này');
+    // Chặn bypass: nếu mã chỉ áp dụng cho 1 phim cụ thể thì bắt buộc phải khớp movieId
+    if (promotion.movieId && promotion.movieId !== dto.movieId) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_MOVIE_MISMATCH',
+        'Mã khuyến mãi này không áp dụng cho phim bạn đang chọn',
+      );
     }
 
     return new ApiResponse(true, 'Mã khuyến mãi hợp lệ', {
@@ -115,6 +278,71 @@ export class PromotionService {
       discountType: promotion.discountType,
       discountValue: promotion.discountValue,
       description: promotion.description,
+      movieId: promotion.movieId ?? null,
     });
+  }
+
+  private validateDiscountRules(type: EDiscountType, value: number): void {
+    if (type === EDiscountType.PERCENTAGE && value > MAX_PERCENTAGE_DISCOUNT) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_DISCOUNT_VALUE',
+        'Phần trăm giảm giá không được vượt quá 100%',
+      );
+    }
+  }
+
+  private validateDateRange(
+    startDate: Date | string,
+    endDate: Date | string,
+  ): void {
+    const startBound = this.parseDateStartVN(startDate);
+    const endBound = this.parseDateEndVN(endDate);
+    if (endBound < startBound) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_DATE_RANGE',
+        'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu',
+      );
+    }
+  }
+
+  private async assertMovieExists(movieId: number): Promise<void> {
+    const movie = await this.movieRepository.findOne({
+      where: { id: movieId },
+      select: ['id'],
+    });
+    if (!movie) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'MOVIE_NOT_FOUND',
+        'Không tìm thấy bộ phim được gán cho khuyến mãi',
+      );
+    }
+  }
+
+  private parseDateStartVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T00:00:00.000${VIETNAM_OFFSET}`);
+  }
+
+  private parseDateEndVN(dateValue: Date | string): Date {
+    const dateStr = this.extractDateOnlyString(dateValue);
+    return new Date(`${dateStr}T23:59:59.999${VIETNAM_OFFSET}`);
+  }
+
+  private extractDateOnlyString(dateValue: Date | string): string {
+    if (typeof dateValue === 'string') {
+      return dateValue.slice(0, 10);
+    }
+    return dateValue.toISOString().slice(0, 10);
+  }
+
+  private async invalidateHomeCache(): Promise<void> {
+    try {
+      await this.redisService.del(HOME_CACHE_KEY);
+    } catch {
+      // Bỏ qua nếu Redis tạm gián đoạn
+    }
   }
 }

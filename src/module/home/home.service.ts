@@ -1,17 +1,86 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThanOrEqual, LessThanOrEqual, Between } from 'typeorm';
-import { Movie } from '../movie/entities/movie.entity';
-import { Cinema } from '../cinema/entities/cinema.entity';
-import { Showtime } from '../showtime/entities/showtime.entity';
-import { Promotion } from '../promotion/entities/promotion.entity';
-import { EMovieStatus } from '../movie/enums/movie.enum';
-import { ECinemaStatus } from '../cinema/enums/cinema.enum';
-import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+import {
+  Between,
+  In,
+  LessThanOrEqual,
+  MoreThanOrEqual,
+  Repository,
+} from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
+import { Cinema } from '../cinema/entities/cinema.entity';
+import { ECinemaStatus } from '../cinema/enums/cinema.enum';
+import { Movie } from '../movie/entities/movie.entity';
+import { EMovieStatus } from '../movie/enums/movie.enum';
+import { Promotion } from '../promotion/entities/promotion.entity';
+import { EDiscountType } from '../promotion/enums/promotion.enum';
+import { RedisService } from '../redis/redis.service';
+import { Showtime } from '../showtime/entities/showtime.entity';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
+
+export const HOME_CACHE_KEY = 'cache:home:data';
+const HOME_CACHE_TTL_SECONDS = 60;
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const VIETNAM_OFFSET = '+07:00';
+
+export interface IHomeMovieItem {
+  id: number;
+  title: string;
+  genre: string;
+  durationMinutes: number;
+  director: string;
+  cast: string;
+  posterUrl: string;
+  trailerUrl: string;
+  releaseDate: Date;
+  description: string;
+  language: string;
+  ageLimit: number;
+  status: EMovieStatus;
+}
+
+export interface IHomeShowtimeItem {
+  id: number;
+  publicStartTime: Date;
+  format: string;
+  status: EShowtimeStatus;
+  movie: { id: number; title: string } | null;
+  room: {
+    id: number;
+    name: string;
+    cinema: { id: number; name: string } | null;
+  } | null;
+}
+
+export interface IHomePromotionItem {
+  id: number;
+  code: string;
+  description: string;
+  discountType: EDiscountType;
+  discountValue: number;
+  startDate: Date;
+  endDate: Date;
+  movie: { id: number; title: string } | null;
+}
+
+export interface IHomePageData {
+  nowShowing: IHomeMovieItem[];
+  comingSoon: IHomeMovieItem[];
+  stats: {
+    totalCinemas: number;
+    todayShowtimes: number;
+    totalNowShowing: number;
+    totalComingSoon: number;
+  };
+  upcomingShowtimes: IHomeShowtimeItem[];
+  activePromotions: IHomePromotionItem[];
+  audiencePick: IHomeMovieItem | null;
+}
 
 @Injectable()
 export class HomeService {
+  private readonly logger = new Logger(HomeService.name);
+
   constructor(
     @InjectRepository(Movie)
     private readonly movieRepository: Repository<Movie>,
@@ -21,83 +90,93 @@ export class HomeService {
     private readonly showtimeRepository: Repository<Showtime>,
     @InjectRepository(Promotion)
     private readonly promotionRepository: Repository<Promotion>,
+    private readonly redisService: RedisService,
   ) {}
 
-  async getHomePageData(): Promise<ApiResponse<any>> {
-    // 1. Phim đang chiếu (NOW_SHOWING) - lấy 8 phim mới nhất
-    const nowShowing = await this.movieRepository.find({
-      where: { status: EMovieStatus.NOW_SHOWING },
-      order: { releaseDate: 'DESC', id: 'DESC' },
-      take: 8,
-    });
+  /**
+   * Tổng hợp dữ liệu trang chủ theo múi giờ Việt Nam, thực thi truy vấn song song
+   * và lưu cache Redis TTL 60 giây (tự động xóa khi Admin cập nhật dữ liệu gốc).
+   */
+  async getHomePageData(): Promise<ApiResponse<IHomePageData>> {
+    // Bước 1: Đọc dữ liệu từ Redis cache; nếu Redis tạm gián đoạn vẫn fallback đọc PostgreSQL bình thường
+    try {
+      const cachedRaw = await this.redisService.get(HOME_CACHE_KEY);
+      if (cachedRaw) {
+        const cachedData = JSON.parse(cachedRaw) as IHomePageData;
+        return new ApiResponse(
+          true,
+          'Lấy dữ liệu trang chủ thành công',
+          cachedData,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Không thể đọc cache trang chủ từ Redis, chuyển sang đọc PostgreSQL: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
 
-    // 2. Phim sắp chiếu (COMING_SOON) - lấy 8 phim
-    const comingSoon = await this.movieRepository.find({
-      where: { status: EMovieStatus.COMING_SOON },
-      order: { releaseDate: 'ASC', id: 'DESC' },
-      take: 8,
-    });
-
-    // 3. Thống kê tổng quan
-    const totalCinemas = await this.cinemaRepository.count({
-      where: { status: ECinemaStatus.ACTIVE },
-    });
-
-    // Suất chiếu hôm nay
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    const todayShowtimes = await this.showtimeRepository.count({
-      where: {
-        publicStartTime: Between(todayStart, todayEnd),
-        status: EShowtimeStatus.SCHEDULED,
-      },
-    });
-
-    // Suất chiếu đang chiếu (ACTIVE)
-    const activeShowtimes = await this.showtimeRepository.count({
-      where: {
-        publicStartTime: Between(todayStart, todayEnd),
-        status: EShowtimeStatus.ACTIVE,
-      },
-    });
-
-    // 4. Suất chiếu sắp tới hôm nay (upcoming today) - kèm thông tin phim + phòng
+    // Bước 2: Tính mốc đầu ngày và cuối ngày hiện tại theo múi giờ Việt Nam (UTC+7)
     const now = new Date();
-    const upcomingShowtimes = await this.showtimeRepository.find({
-      where: {
-        publicStartTime: Between(now, todayEnd),
-        status: EShowtimeStatus.SCHEDULED,
-      },
-      relations: ['movie', 'room', 'room.cinema'],
-      order: { publicStartTime: 'ASC' },
-      take: 5,
-    });
+    const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: VIETNAM_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const todayStart = new Date(`${todayDateStr}T00:00:00.000${VIETNAM_OFFSET}`);
+    const todayEnd = new Date(`${todayDateStr}T23:59:59.999${VIETNAM_OFFSET}`);
+    const todayDateOnly = new Date(`${todayDateStr}T00:00:00.000Z`);
 
-    // 5. Khuyến mãi đang hoạt động
-    const today = new Date();
-    const activePromotions = await this.promotionRepository.find({
-      where: {
-        isActive: true,
-        startDate: LessThanOrEqual(today),
-        endDate: MoreThanOrEqual(today),
-      },
-      relations: ['movie'],
-      order: { endDate: 'ASC' },
-      take: 4,
-    });
+    // Bước 3: Chạy song song toàn bộ truy vấn bằng Promise.all và lấy tổng count thực tế cho phim đang/sắp chiếu
+    const [
+      [nowShowing, totalNowShowing],
+      [comingSoon, totalComingSoon],
+      totalCinemas,
+      todayShowtimes,
+      upcomingShowtimes,
+      activePromotions,
+    ] = await Promise.all([
+      this.movieRepository.findAndCount({
+        where: { status: EMovieStatus.NOW_SHOWING },
+        order: { releaseDate: 'DESC', id: 'DESC' },
+        take: 8,
+      }),
+      this.movieRepository.findAndCount({
+        where: { status: EMovieStatus.COMING_SOON },
+        order: { releaseDate: 'ASC', id: 'DESC' },
+        take: 8,
+      }),
+      this.cinemaRepository.count({
+        where: { status: ECinemaStatus.ACTIVE },
+      }),
+      this.showtimeRepository.count({
+        where: {
+          publicStartTime: Between(todayStart, todayEnd),
+          status: In([EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE]),
+        },
+      }),
+      this.showtimeRepository.find({
+        where: {
+          publicStartTime: Between(now, todayEnd),
+          status: EShowtimeStatus.SCHEDULED,
+        },
+        relations: ['movie', 'room', 'room.cinema'],
+        order: { publicStartTime: 'ASC' },
+        take: 5,
+      }),
+      this.promotionRepository.find({
+        where: {
+          isActive: true,
+          startDate: LessThanOrEqual(todayDateOnly),
+          endDate: MoreThanOrEqual(todayDateOnly),
+        },
+        relations: ['movie'],
+        order: { endDate: 'ASC' },
+        take: 4,
+      }),
+    ]);
 
-    // 6. Phim được đánh giá cao nhất (từ phim đang chiếu) - dùng cho "Audience Pick"
-    const topRated = await this.movieRepository
-      .createQueryBuilder('movie')
-      .where('movie.status = :status', { status: EMovieStatus.NOW_SHOWING })
-      .orderBy('movie.id', 'DESC')
-      .getOne();
-
-    // Format data
-    const formatMovie = (movie: Movie) => ({
+    const formatMovie = (movie: Movie): IHomeMovieItem => ({
       id: movie.id,
       title: movie.title,
       genre: movie.genre,
@@ -113,26 +192,29 @@ export class HomeService {
       status: movie.status,
     });
 
-    const formatShowtime = (showtime: Showtime) => ({
+    const formatShowtime = (showtime: Showtime): IHomeShowtimeItem => ({
       id: showtime.id,
       publicStartTime: showtime.publicStartTime,
       format: showtime.format,
       status: showtime.status,
-      movie: showtime.movie ? {
-        id: showtime.movie.id,
-        title: showtime.movie.title,
-      } : null,
-      room: showtime.room ? {
-        id: showtime.room.id,
-        name: showtime.room.name,
-        cinema: showtime.room.cinema ? {
-          id: showtime.room.cinema.id,
-          name: showtime.room.cinema.name,
-        } : null,
-      } : null,
+      movie: showtime.movie
+        ? { id: showtime.movie.id, title: showtime.movie.title }
+        : null,
+      room: showtime.room
+        ? {
+            id: showtime.room.id,
+            name: showtime.room.name,
+            cinema: showtime.room.cinema
+              ? {
+                  id: showtime.room.cinema.id,
+                  name: showtime.room.cinema.name,
+                }
+              : null,
+          }
+        : null,
     });
 
-    const formatPromotion = (promo: Promotion) => ({
+    const formatPromotion = (promo: Promotion): IHomePromotionItem => ({
       id: promo.id,
       code: promo.code,
       description: promo.description,
@@ -140,25 +222,37 @@ export class HomeService {
       discountValue: promo.discountValue,
       startDate: promo.startDate,
       endDate: promo.endDate,
-      movie: promo.movie ? {
-        id: promo.movie.id,
-        title: promo.movie.title,
-      } : null,
+      movie: promo.movie
+        ? { id: promo.movie.id, title: promo.movie.title }
+        : null,
     });
 
-    const data = {
+    const data: IHomePageData = {
       nowShowing: nowShowing.map(formatMovie),
       comingSoon: comingSoon.map(formatMovie),
       stats: {
         totalCinemas,
-        todayShowtimes: todayShowtimes + activeShowtimes,
-        totalNowShowing: nowShowing.length,
-        totalComingSoon: comingSoon.length,
+        todayShowtimes,
+        totalNowShowing,
+        totalComingSoon,
       },
       upcomingShowtimes: upcomingShowtimes.map(formatShowtime),
       activePromotions: activePromotions.map(formatPromotion),
-      audiencePick: topRated ? formatMovie(topRated) : null,
+      audiencePick: nowShowing.length > 0 ? formatMovie(nowShowing[0]) : null,
     };
+
+    // Bước 4: Ghi cache Redis TTL 60 giây (bỏ qua nếu Redis tạm lỗi để không ảnh hưởng response)
+    try {
+      await this.redisService.set(
+        HOME_CACHE_KEY,
+        JSON.stringify(data),
+        HOME_CACHE_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Không thể lưu cache trang chủ vào Redis: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
 
     return new ApiResponse(true, 'Lấy dữ liệu trang chủ thành công', data);
   }

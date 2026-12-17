@@ -1,96 +1,118 @@
-import { IsString, IsNotEmpty, IsNumber, IsOptional, IsEnum, IsBoolean, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsDateString,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { EDiscountType } from '../enums/promotion.enum';
 
 export class CreatePromotionDto {
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Mã khuyến mãi phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mã khuyến mãi' })
+  @MaxLength(50, { message: 'Mã khuyến mãi tối đa 50 ký tự' })
   code: string;
 
-  @IsString()
   @IsOptional()
+  @IsString()
+  @MaxLength(500)
   description?: string;
 
-  @IsEnum(EDiscountType)
-  @IsNotEmpty()
+  @IsEnum(EDiscountType, { message: 'Loại giảm giá không hợp lệ' })
+  @IsNotEmpty({ message: 'Vui lòng chọn loại giảm giá' })
   discountType: EDiscountType;
 
   @Type(() => Number)
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'Giá trị giảm phải là số nguyên' })
+  @Min(1, { message: 'Giá trị giảm phải lớn hơn 0' })
   discountValue: number;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'ID phim phải là số nguyên' })
+  @Min(1, { message: 'ID phim không hợp lệ' })
   movieId?: number;
 
-  @IsDateString()
-  @IsNotEmpty()
+  @IsDateString({}, { message: 'Ngày bắt đầu không đúng định dạng' })
+  @IsNotEmpty({ message: 'Vui lòng chọn ngày bắt đầu' })
   startDate: string;
 
-  @IsDateString()
-  @IsNotEmpty()
+  @IsDateString({}, { message: 'Ngày kết thúc không đúng định dạng' })
+  @IsNotEmpty({ message: 'Vui lòng chọn ngày kết thúc' })
   endDate: string;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Giới hạn lượt sử dụng phải là số nguyên' })
+  @Min(1, { message: 'Giới hạn lượt sử dụng tối thiểu là 1' })
   maxUsage?: number;
 
-  @IsBoolean()
   @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
 export class UpdatePromotionDto {
-  @IsString()
   @IsOptional()
+  @IsString()
+  @IsNotEmpty({ message: 'Mã khuyến mãi không được để trống' })
+  @MaxLength(50)
   code?: string;
 
-  @IsString()
   @IsOptional()
+  @IsString()
+  @MaxLength(500)
   description?: string;
 
-  @IsEnum(EDiscountType)
   @IsOptional()
+  @IsEnum(EDiscountType)
   discountType?: EDiscountType;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
   discountValue?: number;
 
+  @IsOptional()
   @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  movieId?: number;
+  @IsInt()
+  @Min(1)
+  movieId?: number | null;
 
-  @IsDateString()
   @IsOptional()
+  @IsDateString()
   startDate?: string;
 
-  @IsDateString()
   @IsOptional()
+  @IsDateString()
   endDate?: string;
 
+  @IsOptional()
   @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  maxUsage?: number;
+  @IsInt()
+  @Min(1)
+  maxUsage?: number | null;
 
-  @IsBoolean()
   @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
 export class CheckPromotionDto {
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Mã khuyến mãi phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mã khuyến mãi' })
+  @MaxLength(50)
   code: string;
 
-  @Type(() => Number)
-  @IsNumber()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
   movieId?: number;
 }

@@ -1,106 +1,201 @@
+import { Transform, Type } from 'class-transformer';
 import {
-  IsString,
-  IsOptional,
-  IsNumber,
+  ArrayMaxSize,
   IsArray,
-  IsNotEmpty,
   IsDate,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
+import { EMovieStatus } from '../enums/movie.enum';
 
-export class CreateMovieRequestDto {
-  @IsString()
-  @IsNotEmpty()
-  name: string;
+const MAX_MOVIE_ACTORS = 30;
+const MAX_FILTER_GENRES = 20;
 
-  @IsString()
+export class GetMoviesQueryDto extends PaginationQueryDto {
   @IsOptional()
-  description: string;
+  @IsString({ message: 'Trường sắp xếp phải là chuỗi ký tự' })
+  sortBy?: string = 'id';
 
-  @IsString()
   @IsOptional()
-  status: string;
-
-  @IsString()
-  @IsOptional()
-  format: string;
-
-  @IsString()
-  @IsOptional()
-  imageUrl: string;
-
-  @IsString()
-  @IsOptional()
-  trailerUrl: string;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  duration: number;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  rating: number;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  price: number;
-
-  @Type(() => Date)
-  @IsDate()
-  @IsOptional()
-  releaseDate: Date;
-
-  @Type(() => Date)
-  @IsDate()
-  @IsOptional()
-  endDate: Date;
-
-  @Type(() => Date)
-  @IsDate()
-  @IsOptional()
-  screeningEndDate: Date;
-
-  @IsString()
-  @IsOptional()
-  genre: string;
-
-  @IsString()
-  @IsOptional()
-  director: string;
-
+  @Transform(({ value }: { value: unknown }) => {
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => String(item).trim())
+        .filter((item) => item.length > 0);
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value
+        .split(',')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+    }
+    return [];
+  })
   @IsArray()
-  @IsOptional()
-  actors: string[];
+  @ArrayMaxSize(MAX_FILTER_GENRES)
+  @IsString({ each: true })
+  genres?: string[];
 
-  @IsString()
   @IsOptional()
-  producer: string;
+  @IsEnum(EMovieStatus, { message: 'Trạng thái phim không hợp lệ' })
+  status?: EMovieStatus;
 
-  @IsString()
   @IsOptional()
-  studio: string;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  budget: number;
-
-  @IsString()
-  @IsOptional()
-  language: string;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  ageLimit: number;
-
-  @Type(() => Number)
-  @IsNumber()
-  @IsOptional()
-  revenue: number;
+  @IsString({ message: 'Từ khóa tìm kiếm phải là chuỗi ký tự' })
+  @MaxLength(120, { message: 'Từ khóa tìm kiếm tối đa 120 ký tự' })
+  search?: string;
 }
 
-export class UpdateMovieRequestDto extends CreateMovieRequestDto {}
+export class CreateMovieRequestDto {
+  @IsString({ message: 'Tên phim phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập tên phim' })
+  @MaxLength(200, { message: 'Tên phim tối đa 200 ký tự' })
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @IsOptional()
+  @IsEnum(EMovieStatus, { message: 'Trạng thái phim không hợp lệ' })
+  status?: EMovieStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  imageUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  posterUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  trailerUrl?: string;
+
+  @Type(() => Number)
+  @IsInt({ message: 'Thời lượng phim phải là số nguyên (phút)' })
+  @Min(1, { message: 'Thời lượng phim phải lớn hơn 0 phút' })
+  duration: number;
+
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate({ message: 'Ngày khởi chiếu không hợp lệ' })
+  releaseDate?: Date;
+
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate({ message: 'Ngày kết thúc chiếu không hợp lệ' })
+  screeningEndDate?: Date;
+
+  @IsString({ message: 'Thể loại phim phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập thể loại phim' })
+  @MaxLength(150)
+  genre: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  director?: string;
+
+  @IsOptional()
+  @IsArray({ message: 'Danh sách diễn viên phải là mảng' })
+  @ArrayMaxSize(MAX_MOVIE_ACTORS, {
+    message: `Danh sách diễn viên tối đa ${MAX_MOVIE_ACTORS} người`,
+  })
+  @IsString({ each: true, message: 'Tên diễn viên phải là chuỗi ký tự' })
+  actors?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  language?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Giới hạn độ tuổi phải là số nguyên' })
+  @Min(0, { message: 'Giới hạn độ tuổi không được âm' })
+  ageLimit?: number;
+}
+
+export class UpdateMovieRequestDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty({ message: 'Tên phim không được để trống' })
+  @MaxLength(200)
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @IsOptional()
+  @IsEnum(EMovieStatus, { message: 'Trạng thái phim không hợp lệ' })
+  status?: EMovieStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  imageUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  posterUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  trailerUrl?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  duration?: number;
+
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  releaseDate?: Date;
+
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  screeningEndDate?: Date | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  genre?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  director?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_MOVIE_ACTORS)
+  @IsString({ each: true })
+  actors?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  language?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  ageLimit?: number;
+}

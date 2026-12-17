@@ -29,7 +29,7 @@ export class Movie {
   releaseDate: Date;
 
   @Column({ type: 'date', nullable: true })
-  screeningEndDate: Date;
+  screeningEndDate: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
