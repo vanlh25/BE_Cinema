@@ -177,6 +177,28 @@ describe('BookingService', () => {
     service = module.get<BookingService>(BookingService);
   });
 
+  describe('getMyActiveHold', () => {
+    it('chỉ trả ghế còn hạn do đúng tài khoản giữ cả trong DB và Redis', async () => {
+      const soon = new Date(Date.now() + 60_000);
+      const later = new Date(Date.now() + 90_000);
+      seatHoldRepo.find.mockResolvedValue([
+        { seatId: 1, expiredAt: new Date(0) },
+        { seatId: 2, expiredAt: soon },
+        { seatId: 3, expiredAt: soon },
+        { seatId: 4, expiredAt: later },
+      ]);
+      redisServiceMock.getSeatHolders.mockResolvedValue(new Map([[1, 10], [2, 11], [3, 10], [4, 10]]));
+
+      await expect(service.getMyActiveHold(10, 25)).resolves.toMatchObject({
+        data: { seatIds: [3, 4], expiredAt: soon },
+      });
+      expect(seatHoldRepo.find).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ userId: 10, showtimeId: 25, status: ESeatHoldStatus.HOLDING }),
+      }));
+      expect(redisServiceMock.getSeatHolders).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('holdSeats', () => {
     it('chặn giữ lại ghế đã có SeatHold(CONFIRMED) trong PostgreSQL để không ghi đè ghế đã bán', async () => {
       const futureStart = new Date(Date.now() + 60 * 60 * 1000);
