@@ -2,7 +2,7 @@ import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
-import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
@@ -42,6 +42,11 @@ export interface IHoldSeatsResponse {
   showtimeId: number;
   seatIds: number[];
   expiredAt: Date;
+}
+
+export interface IActiveSeatHoldResponse {
+  seatIds: number[];
+  expiredAt: Date | null;
 }
 
 export interface IShowtimeSeatsResponse {
@@ -464,6 +469,7 @@ export class BookingService {
           seatId: In(uniqueSeatIds),
           userId: holderId,
           status: ESeatHoldStatus.HOLDING,
+          expiredAt: MoreThan(new Date()),
         },
         {
           bookingId: savedBooking.id,
@@ -760,6 +766,32 @@ export class BookingService {
     }
 
     return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', booking);
+  }
+
+  /**
+   * Khôi phục phiên giữ ghế của chính tài khoản mà không gia hạn khóa.
+   * @param userId Chủ phiên lấy từ JWT, không nhận từ client.
+   * @param showtimeId Suất chiếu cần đối chiếu.
+   * @returns Ghế còn khóa và thời hạn sớm nhất của nhóm.
+   */
+  async getMyActiveHold(
+    userId: number,
+    showtimeId: number,
+  ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
+    const now = new Date();
+    const holds = await this.seatHoldRepository.find({
+      where: { showtimeId, userId, status: ESeatHoldStatus.HOLDING, expiredAt: MoreThan(now) },
+      select: ['seatId', 'expiredAt'],
+      order: { expiredAt: 'ASC', seatId: 'ASC' },
+    });
+    // Một bản ghi DB còn hạn chưa đủ: khóa Redis có thể đã mất hoặc đổi chủ.
+    const holders = await this.redisService.getSeatHolders(showtimeId, holds.map((hold) => hold.seatId));
+    const activeHolds = holds.filter((hold) => holders.get(hold.seatId) === userId && hold.expiredAt.getTime() > Date.now());
+
+    return new ApiResponse(true, 'Đã kiểm tra phiên giữ ghế', {
+      seatIds: activeHolds.map((hold) => hold.seatId),
+      expiredAt: activeHolds[0]?.expiredAt ?? null,
+    });
   }
 
   async getBookedSeatsForShowtime(
