@@ -43,6 +43,7 @@ export interface IShowtimeSeatView {
   column: number;
   status: 'available' | 'booked' | 'selected';
   isCouple: boolean;
+  isMaintenance: boolean;
 }
 
 export interface IShowtimeDetailResponse {
@@ -547,6 +548,8 @@ export class ShowtimeService {
           holdStatusBySeatId.get(seat.id),
         ),
         isCouple: showtime.room.roomType === ERoomType.COUPLE,
+        // Tách ghế bảo trì khỏi ghế bán: sự kiện realtime không chứa trạng thái vật lý.
+        isMaintenance: seat.status === ESeatStatus.MAINTENANCE,
       }));
 
     const roomType = this.toClientRoomType(showtime.room.roomType);

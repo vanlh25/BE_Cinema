@@ -22,6 +22,7 @@ import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
 import {
   BookingService,
+  IActiveSeatHoldResponse,
   IHoldSeatsResponse,
   IShowtimeSeatsResponse,
   IUpdateConcessionsResponse,
@@ -108,6 +109,16 @@ export class BookingController {
     @Param('showtimeId', ParseIntPipe) showtimeId: number,
   ): Promise<ApiResponse<IShowtimeSeatsResponse>> {
     return this.bookingService.getBookedSeatsForShowtime(showtimeId);
+  }
+
+  @Get('showtime/:showtimeId/my-hold')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async getMyActiveHold(
+    @Req() req: IAuthenticatedRequest,
+    @Param('showtimeId', ParseIntPipe) showtimeId: number,
+  ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
+    return this.bookingService.getMyActiveHold(req.user.id, showtimeId);
   }
 
   @Get('my-bookings')
