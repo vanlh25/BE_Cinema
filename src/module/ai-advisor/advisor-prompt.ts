@@ -34,6 +34,21 @@ export function formatVietnamTime(date: Date): string {
   return showtimeFormatter.format(date);
 }
 
+const dayFormatter = new Intl.DateTimeFormat('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  weekday: 'short',
+  day: '2-digit',
+  month: '2-digit',
+});
+
+/**
+ * Ghi sẵn ngày hôm nay và ngày mai vì model nhỏ hay tự suy sai từ mốc giờ.
+ */
+export function describeNow(now: Date): string {
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  return `Bây giờ là ${formatVietnamTime(now)}, giờ Việt Nam. Hôm nay là ${dayFormatter.format(now)}, ngày mai là ${dayFormatter.format(tomorrow)}`;
+}
+
 /**
  * Ghép hướng dẫn và danh mục thành system prompt.
  * Không chèn giờ hiện tại vào đây để phần này giữ nguyên giữa các lượt và dùng lại được cache ngầm của model.

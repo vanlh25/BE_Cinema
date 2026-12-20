@@ -18,7 +18,7 @@ import {
 import {
   advisorAnswerSchema,
   buildSystemPrompt,
-  formatVietnamTime,
+  describeNow,
   IAdvisorAnswer,
 } from './advisor-prompt';
 import {
@@ -151,7 +151,7 @@ export class AiAdvisorService {
             role: 'user',
             parts: [
               {
-                text: `(Bây giờ là ${formatVietnamTime(new Date())}, giờ Việt Nam)\n${dto.message}`,
+                text: `(${describeNow(new Date())})\n${dto.message}`,
               },
             ],
           },
