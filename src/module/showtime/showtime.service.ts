@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { addMinutes } from 'date-fns';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Repository, QueryFailedError } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { Booking } from '../booking/entities/booking.entity';
@@ -94,6 +94,9 @@ const MAX_BULK_CREATE_DAYS = 31;
 const DEFAULT_SCHEDULE_WINDOW_DAYS = 14;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
+
+// Mã lỗi PostgreSQL khi vi phạm ràng buộc EXCLUDE
+const PG_EXCLUSION_VIOLATION = '23P01';
 
 @Injectable()
 export class ShowtimeService {
@@ -226,7 +229,9 @@ export class ShowtimeService {
       postMovieBufferMinutes: postBuffer,
     });
 
-    const saved = await this.showtimeRepository.save(showtime);
+    const saved = await this.rejectOverlap(() =>
+      this.showtimeRepository.save(showtime),
+    );
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Tạo suất chiếu thành công', saved);
   }
@@ -445,8 +450,10 @@ export class ShowtimeService {
     // Bước 5: Lưu hàng loạt trong 1 transaction và xóa cache trang chủ
     const createdShowtimes =
       toCreate.length > 0
-        ? await this.dataSource.transaction(async (manager) =>
-            manager.save(Showtime, toCreate, { chunk: 100 }),
+        ? await this.rejectOverlap(() =>
+            this.dataSource.transaction(async (manager) =>
+              manager.save(Showtime, toCreate, { chunk: 100 }),
+            ),
           )
         : [];
 
@@ -694,7 +701,9 @@ export class ShowtimeService {
     if (dto.format !== undefined) showtime.format = dto.format;
     if (dto.status !== undefined) showtime.status = dto.status;
 
-    const updated = await this.showtimeRepository.save(showtime);
+    const updated = await this.rejectOverlap(() =>
+      this.showtimeRepository.save(showtime),
+    );
     await this.invalidateHomeCache();
 
     if (isCancelled) {
@@ -859,6 +868,28 @@ export class ShowtimeService {
         'MOVIE_SCREENING_EXPIRED',
         `Phim "${movie.title}" chỉ được chiếu đến hết ngày ${this.extractDateOnlyString(movie.screeningEndDate)}`,
       );
+    }
+  }
+
+  /**
+   * Đổi lỗi ràng buộc chống trùng phòng của PostgreSQL thành lỗi nghiệp vụ.
+   * Ràng buộc này chặn trường hợp hai quản lý cùng tạo suất trong một thời điểm.
+   */
+  private async rejectOverlap<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      if (
+        error instanceof QueryFailedError &&
+        (error.driverError as { code?: string }).code === PG_EXCLUSION_VIOLATION
+      ) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'SHOWTIME_CONFLICT',
+          'Phòng chiếu vừa được xếp một suất khác trùng giờ, vui lòng tải lại lịch',
+        );
+      }
+      throw error;
     }
   }
 
