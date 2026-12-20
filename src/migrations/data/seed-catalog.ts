@@ -4527,7 +4527,7 @@ export const SEED_CONCESSIONS: ISeedConcessionItem[] = [
   },
   {
     "name": "Khoai Tây Lắc Phô Mai Nóng Giòn",
-    "description": "Khoai tây chiên vàng giòn lắc đều bột phô mai thơm lừng (đang tạm hết hàng để kiểm thử edge case tồn kho 0).",
+    "description": "Khoai tây chiên vàng giòn lắc đều bột phô mai thơm lừng, hiện đang tạm hết hàng.",
     "imageUrl": "https://res.cloudinary.com/dj650dpxi/image/upload/v1797775585/QLDA_Cloudinary/concessions/seed_concession_11.jpg",
     "price": 45000,
     "stockQuantity": 0,
