@@ -9,7 +9,7 @@ import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Seat } from '../cinema/entities/seat.entity';
-import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
+import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
@@ -1303,6 +1303,7 @@ export class BookingService {
   private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
+      relations: ['room', 'room.cinema'],
     });
     if (!showtime) {
       throw new CustomException(
@@ -1328,6 +1329,20 @@ export class BookingService {
         HttpStatus.BAD_REQUEST,
         'SHOWTIME_ALREADY_STARTED',
         'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
+      );
+    }
+
+    // Phòng hoặc rạp đang bảo trì/ngừng hoạt động thì không bán vé dù suất còn mở
+    const { room } = showtime;
+    if (
+      room &&
+      (room.status !== ERoomStatus.ACTIVE ||
+        (room.cinema && room.cinema.status !== ECinemaStatus.ACTIVE))
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'VENUE_UNAVAILABLE',
+        'Rạp hoặc phòng chiếu đang tạm ngừng hoạt động, vui lòng chọn suất khác',
       );
     }
 
