@@ -189,6 +189,7 @@ export class ShowtimeService {
     const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
+    this.assertStartTimeAllowed(movie, publicStart);
     this.assertWithinScreeningEndDate(movie, publicStart);
 
     const { movieStartTime, movieEndTime, roomReleaseTime } =
@@ -350,6 +351,11 @@ export class ShowtimeService {
       ? this.parseDateEndVN(movie.screeningEndDate)
       : null;
 
+    const releaseLimit = movie.releaseDate
+      ? this.parseDateStartVN(movie.releaseDate)
+      : null;
+    const nowMs = Date.now();
+
     const toCreate: Showtime[] = [];
     const failedSlots: Array<{ date: string; reason: string }> = [];
 
@@ -363,6 +369,23 @@ export class ShowtimeService {
         const publicStart = new Date(
           `${dayStr}T${timeSlot}:00.000${VIETNAM_OFFSET}`,
         );
+
+        // Bỏ qua khung giờ đã trôi qua hoặc nằm trước ngày khởi chiếu
+        if (publicStart.getTime() <= nowMs) {
+          failedSlots.push({
+            date: `${dayStr} ${timeSlot}`,
+            reason: 'Giờ chiếu đã qua',
+          });
+          continue;
+        }
+
+        if (releaseLimit && publicStart < releaseLimit) {
+          failedSlots.push({
+            date: `${dayStr} ${timeSlot}`,
+            reason: 'Trước ngày khởi chiếu của phim',
+          });
+          continue;
+        }
 
         if (screeningEndLimit && publicStart > screeningEndLimit) {
           failedSlots.push({
@@ -626,6 +649,10 @@ export class ShowtimeService {
       dto.postMovieBufferMinutes ?? showtime.postMovieBufferMinutes;
 
     if (showtime.movie) {
+      // Chỉ kiểm tra khi đổi giờ, để vẫn cập nhật được trạng thái của suất đã chiếu xong
+      if (newPublicStart.getTime() !== showtime.publicStartTime.getTime()) {
+        this.assertStartTimeAllowed(showtime.movie, newPublicStart);
+      }
       this.assertWithinScreeningEndDate(showtime.movie, newPublicStart);
     }
 
@@ -794,6 +821,32 @@ export class ShowtimeService {
   }
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
+
+  /**
+   * Chặn xếp lịch vào thời điểm đã qua hoặc trước ngày khởi chiếu của phim.
+   *
+   * @throws CustomException (400) Khi giờ chiếu không hợp lệ
+   */
+  private assertStartTimeAllowed(movie: Movie, publicStart: Date): void {
+    if (publicStart.getTime() <= Date.now()) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SHOWTIME_IN_PAST',
+        'Giờ chiếu phải ở thời điểm trong tương lai',
+      );
+    }
+
+    if (
+      movie.releaseDate &&
+      publicStart < this.parseDateStartVN(movie.releaseDate)
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'MOVIE_NOT_RELEASED',
+        `Phim "${movie.title}" khởi chiếu từ ngày ${this.extractDateOnlyString(movie.releaseDate)}`,
+      );
+    }
+  }
 
   private assertWithinScreeningEndDate(movie: Movie, publicStart: Date): void {
     if (!movie.screeningEndDate) {
