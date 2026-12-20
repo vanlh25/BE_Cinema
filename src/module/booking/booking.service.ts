@@ -869,7 +869,7 @@ export class BookingService {
         'bookingConcessions.product',
         'payment',
       ],
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'DESC', id: 'DESC' },
       skip,
       take: pageSize,
     });

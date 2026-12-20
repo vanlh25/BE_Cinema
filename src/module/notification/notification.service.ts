@@ -186,7 +186,7 @@ export class NotificationService {
     const [notifications, totalItems] =
       await this.notificationRepository.findAndCount({
         where: { userId },
-        order: { createdAt: 'DESC' },
+        order: { createdAt: 'DESC', id: 'DESC' },
         skip,
         take: pageSize,
       });

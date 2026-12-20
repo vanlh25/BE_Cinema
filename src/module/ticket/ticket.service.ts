@@ -397,6 +397,8 @@ export class TicketService {
       .leftJoinAndSelect('room.cinema', 'cinema')
       .where('booking.userId = :userId', { userId })
       .orderBy('ticket.createdAt', 'DESC')
+      // Vé nhiều ghế được tạo cùng lúc; ID giữ thứ tự ổn định giữa các trang.
+      .addOrderBy('ticket.id', 'DESC')
       .skip(skip)
       .take(pageSize)
       .getManyAndCount();
