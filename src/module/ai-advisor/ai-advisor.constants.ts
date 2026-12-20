@@ -1,4 +1,4 @@
-export const DEFAULT_AI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
 
 export const AI_REQUEST_TIMEOUT_MS = 30_000;

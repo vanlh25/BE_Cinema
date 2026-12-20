@@ -74,7 +74,7 @@ describe('AiAdvisorService', () => {
     expect(result.data?.suggestions).toHaveLength(1);
     expect(result.data?.suggestions[0].showtimes.map((s) => s.showtimeId)).toEqual([10]);
     expect(generate).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'gemini-3.8-flash' }),
+      expect.objectContaining({ model: 'gemini-3.5-flash-lite' }),
     );
   });
 
