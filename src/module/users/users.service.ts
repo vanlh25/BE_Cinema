@@ -156,6 +156,86 @@ export class UsersService {
     );
   }
 
+  /**
+   * Chuyển đổi vai trò tài khoản giữa Khách hàng (CUSTOMER) và Nhân viên (STAFF).
+   * Cấm tự đổi vai trò chính mình, cấm can thiệp tài khoản ADMIN và thu hồi ngay toàn bộ phiên Redis cũ.
+   *
+   * @param targetUserId ID tài khoản cần đổi vai trò
+   * @param role Vai trò đích (chỉ CUSTOMER hoặc STAFF)
+   * @param actorId ID quản trị viên thực hiện thao tác
+   * @returns Thông tin công khai của tài khoản sau khi cập nhật
+   */
+  async updateUserRole(
+    targetUserId: number,
+    role: EUserRole.CUSTOMER | EUserRole.STAFF,
+    actorId: number,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    if (actorId === targetUserId) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'CANNOT_CHANGE_OWN_ROLE',
+        'Không thể tự thay đổi vai trò của chính tài khoản đang sử dụng',
+      );
+    }
+
+    if (role !== EUserRole.CUSTOMER && role !== EUserRole.STAFF) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_TARGET_ROLE',
+        'Chỉ cho phép phân quyền giữa Khách hàng và Nhân viên',
+      );
+    }
+
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.tokenVersion')
+      .where('user.id = :id', { id: targetUserId })
+      .getOne();
+
+    if (!user) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy người dùng',
+      );
+    }
+
+    if (user.role === EUserRole.ADMIN) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'CANNOT_CHANGE_ADMIN_ROLE',
+        'Không thể thay đổi vai trò của tài khoản quản trị viên',
+      );
+    }
+
+    if (user.role === role) {
+      return new ApiResponse(
+        true,
+        'Vai trò người dùng không thay đổi',
+        this.toPublicUser(user),
+      );
+    }
+
+    user.role = role;
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    const updated = await this.userRepository.save(user);
+    await this.redisService.revokeAllUserRefreshTokens(targetUserId);
+
+    const roleLabel = role === EUserRole.STAFF ? 'Nhân viên rạp' : 'Khách hàng';
+    this.eventEmitter.emit('notification.create', {
+      userId: targetUserId,
+      subject: 'Cập nhật vai trò tài khoản',
+      content: `Tài khoản của bạn đã được chuyển sang vai trò ${roleLabel}. Vui lòng đăng nhập lại để áp dụng quyền mới.`,
+      type: ENotificationType.SYSTEM,
+    });
+
+    return new ApiResponse(
+      true,
+      `Đã cập nhật vai trò người dùng thành ${role}`,
+      this.toPublicUser(updated),
+    );
+  }
+
   async getProfile(userId: number): Promise<ApiResponse<IUserPublicResponse>> {
     const user = await this.userRepository.findOne({ where: { id: userId } });
     if (!user) {
