@@ -1,8 +1,9 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, Index } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, OneToMany, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
 import { EUserRole, EUserStatus } from '../enums/user.enum';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { Notification } from '../../notification/entities/notification.entity';
+import { Cinema } from '../../cinema/entities/cinema.entity';
 
 @Entity('users')
 export class User {
@@ -38,6 +39,14 @@ export class User {
 
   @Column({ default: 0 })
   loyaltyPoints: number;
+
+  // Rạp nhân viên được phân công soát vé; chỉ có ý nghĩa với vai trò STAFF
+  @Column({ type: 'int', nullable: true })
+  cinemaId: number | null;
+
+  @ManyToOne(() => Cinema, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'cinemaId' })
+  cinema?: Cinema;
 
   @Index()
   @CreateDateColumn({ type: 'timestamptz' })

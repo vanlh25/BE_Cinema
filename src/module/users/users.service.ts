@@ -1,3 +1,4 @@
+import { Cinema } from '../cinema/entities/cinema.entity';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -20,6 +21,7 @@ export interface IUserPublicResponse {
   role: EUserRole;
   status: EUserStatus;
   loyaltyPoints: number;
+  cinemaId: number | null;
   createdAt: Date;
 }
 
@@ -217,6 +219,9 @@ export class UsersService {
     }
 
     user.role = role;
+    if (role === EUserRole.CUSTOMER) {
+      user.cinemaId = null;
+    }
     user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     const updated = await this.userRepository.save(user);
     await this.redisService.revokeAllUserRefreshTokens(targetUserId);
@@ -383,6 +388,57 @@ export class UsersService {
     return value.replace(/[\\%_]/g, (char) => `\\${char}`);
   }
 
+  /**
+   * Phân công rạp soát vé cho nhân viên.
+   *
+   * @param targetUserId ID tài khoản nhân viên
+   * @param cinemaId Rạp phụ trách, null để bỏ phân công
+   * @returns Tài khoản sau khi cập nhật
+   * @throws CustomException (400/404) Khi tài khoản không phải nhân viên hoặc rạp không tồn tại
+   */
+  async updateStaffCinema(
+    targetUserId: number,
+    cinemaId: number | null,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    const user = await this.userRepository.findOne({
+      where: { id: targetUserId },
+    });
+    if (!user) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy người dùng',
+      );
+    }
+    if (user.role !== EUserRole.STAFF) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'NOT_A_STAFF_ACCOUNT',
+        'Chỉ phân công rạp cho tài khoản nhân viên',
+      );
+    }
+    if (
+      cinemaId !== null &&
+      !(await this.userRepository.manager.findOne(Cinema, {
+        where: { id: cinemaId },
+      }))
+    ) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'CINEMA_NOT_FOUND',
+        'Không tìm thấy rạp chiếu',
+      );
+    }
+
+    user.cinemaId = cinemaId;
+    const updated = await this.userRepository.save(user);
+    return new ApiResponse(
+      true,
+      'Cập nhật rạp phụ trách thành công',
+      this.toPublicUser(updated),
+    );
+  }
+
   private toPublicUser(user: User): IUserPublicResponse {
     return {
       id: user.id,
@@ -394,6 +450,7 @@ export class UsersService {
       role: user.role,
       status: user.status,
       loyaltyPoints: user.loyaltyPoints,
+      cinemaId: user.cinemaId ?? null,
       createdAt: user.createdAt,
     };
   }

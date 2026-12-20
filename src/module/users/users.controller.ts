@@ -20,7 +20,7 @@ import {
   GetUsersQueryDto,
   SearchUsersQueryDto,
   UpdateProfileDto,
-  UpdateUserRoleDto,
+  UpdateUserRoleDto, UpdateStaffCinemaDto,
   UpdateUserStatusDto,
 } from './dto/users.dto';
 import { EUserRole } from './enums/user.enum';
@@ -92,6 +92,17 @@ export class UsersController {
     @Req() req: IAuthenticatedRequest,
   ): Promise<ApiResponse<IUserPublicResponse>> {
     return this.usersService.updateUserStatus(id, dto.status, req.user.id);
+  }
+
+  @Put(':id/cinema')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async updateStaffCinema(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateStaffCinemaDto,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    return this.usersService.updateStaffCinema(id, dto.cinemaId);
   }
 
   @Put(':id/role')
