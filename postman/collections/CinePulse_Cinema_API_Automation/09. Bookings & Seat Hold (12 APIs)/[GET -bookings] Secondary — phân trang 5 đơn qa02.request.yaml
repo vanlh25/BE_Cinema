@@ -1,0 +1,19 @@
+$kind: http-request
+name: "[GET /bookings] Secondary — phân trang 5 đơn"
+url: "{{baseUrl}}/bookings?page=1&pageSize=5"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('success = true', () => pm.expect(pm.response.json().success).to.eql(true));
+      pm.test('Phân trang đúng: pageSize=5, số bản ghi không vượt quá và totalPages khớp', () => { const j = pm.response.json(); pm.expect(j.pagination.pageSize).to.eql(5); pm.expect(j.data.length).to.be.at.most(5); pm.expect(j.pagination.totalPages).to.eql(Math.ceil(j.pagination.totalItems / 5)); });
+    language: text/javascript
+order: 90020

@@ -24,5 +24,6 @@ scripts:
         pm.expect(j.data.length).to.be.at.most(pageSize);
       });
       pm.test('user01 có >= 5 thông báo cá nhân', () => pm.expect(pm.response.json().pagination.totalItems).to.be.at.least(5));
+      pm.test('Lấy được ID một thông báo chưa đọc cho bước đánh dấu đã đọc', () => { const unread = pm.response.json().data.find((n) => !n.isRead); pm.expect(unread).to.exist; pm.environment.set('unreadNotifId', unread.id); });
     language: text/javascript
 order: 1000

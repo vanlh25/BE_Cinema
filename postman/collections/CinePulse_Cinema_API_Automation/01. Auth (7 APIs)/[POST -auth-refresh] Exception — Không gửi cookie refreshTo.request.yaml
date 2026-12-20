@@ -15,4 +15,6 @@ scripts:
       pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
       pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["INVALID_REFRESH_TOKEN","REFRESH_TOKEN_MISSING","UNAUTHORIZED"]).to.include(j.error.code); });
     language: text/javascript
+settings:
+  disableCookies: true
 order: 13000

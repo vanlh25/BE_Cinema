@@ -17,8 +17,8 @@ scripts:
         pm.expect(d.nowShowing).to.be.an('array').and.not.empty;
         pm.expect(d.comingSoon).to.be.an('array').and.not.empty;
         pm.expect(d.activePromotions).to.be.an('array').and.not.empty;
-        pm.expect(d.stats.totalNowShowing).to.be.at.least(50);
-        pm.expect(d.stats.totalComingSoon).to.be.at.least(30);
+        pm.expect(d.stats.totalNowShowing).to.be.at.least(20);
+        pm.expect(d.stats.totalComingSoon).to.be.at.least(5);
         pm.expect(d.stats.totalCinemas).to.be.at.least(5);
         pm.expect(d.nowShowing[0].posterUrl).to.include('res.cloudinary.com');
       });

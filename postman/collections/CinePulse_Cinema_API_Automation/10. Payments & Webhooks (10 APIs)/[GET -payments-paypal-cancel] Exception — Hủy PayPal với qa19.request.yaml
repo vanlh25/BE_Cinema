@@ -1,0 +1,16 @@
+$kind: http-request
+name: "[GET /payments/paypal/cancel] Exception — Hủy PayPal với mã đơn lạ"
+url: "{{baseUrl}}/payments/paypal/cancel?bookingCode=KHONG-TON-TAI&token=abc"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 302', () => pm.response.to.have.status(302));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Chuyển hướng có Location', () => pm.expect(pm.response.headers.get('Location')).to.be.a('string').and.not.empty);
+      pm.test('Chỉ chuyển hướng về FE, không báo thành công giả', () => { const l = pm.response.headers.get('Location'); pm.expect(l).to.include('localhost:5173'); pm.expect(l).to.not.include('status=success'); });
+    language: text/javascript
+order: 90190
