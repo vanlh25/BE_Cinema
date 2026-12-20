@@ -189,7 +189,11 @@ export class MovieService {
       .take(pageSize);
 
     if (genres && genres.length > 0) {
-      qb.andWhere('movie.genre IN (:...genres)', { genres });
+      // So khớp không phân biệt hoa thường và dấu tiếng Việt
+      qb.andWhere(
+        'lower(unaccent(movie.genre)) IN (SELECT lower(unaccent(g)) FROM unnest(ARRAY[:...genres]) AS g)',
+        { genres },
+      );
     }
 
     if (status) {
@@ -201,7 +205,7 @@ export class MovieService {
         .trim()
         .replace(/[\\%_]/g, (char) => `\\${char}`);
       qb.andWhere(
-        `(movie.title ILIKE :search ESCAPE '\\' OR movie.director ILIKE :search ESCAPE '\\' OR movie.cast ILIKE :search ESCAPE '\\')`,
+        `(unaccent(movie.title) ILIKE unaccent(:search) ESCAPE '\\' OR unaccent(movie.director) ILIKE unaccent(:search) ESCAPE '\\' OR unaccent(movie.cast) ILIKE unaccent(:search) ESCAPE '\\')`,
         { search: `%${escapedSearch}%` },
       );
     }
