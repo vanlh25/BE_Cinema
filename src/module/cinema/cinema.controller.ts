@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -24,7 +25,7 @@ import {
   UpdateCinemaDto,
 } from './dto/cinema.dto';
 import { CreateRoomDto, UpdateRoomDto } from './dto/room.dto';
-import { GenerateSeatsDto } from './dto/seat.dto';
+import { GenerateSeatsDto, UpdateSeatStatusDto } from './dto/seat.dto';
 import { Cinema } from './entities/cinema.entity';
 import { Room } from './entities/room.entity';
 import { Seat } from './entities/seat.entity';
@@ -81,6 +82,18 @@ export class CinemaController {
     @Param('roomId', ParseIntPipe) roomId: number,
   ): Promise<ApiResponse<Seat[]>> {
     return this.cinemaService.getSeatsByRoomId(roomId);
+  }
+
+  @Patch('rooms/:roomId/seats/:seatId/status')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async updateSeatStatus(
+    @Param('roomId', ParseIntPipe) roomId: number,
+    @Param('seatId', ParseIntPipe) seatId: number,
+    @Body() dto: UpdateSeatStatusDto,
+  ): Promise<ApiResponse<Seat>> {
+    return this.cinemaService.updateSeatStatus(roomId, seatId, dto.status);
   }
 
   // ─── CINEMA ROUTES ────────────────────────────────────────────────────

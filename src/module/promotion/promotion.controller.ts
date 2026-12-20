@@ -26,6 +26,7 @@ import {
 import { Promotion } from './entities/promotion.entity';
 import {
   ICheckedPromotionResponse,
+  IPublicPromotionResponse,
   PromotionService,
 } from './promotion.service';
 
@@ -51,6 +52,14 @@ export class PromotionController {
     @Query() query: PaginationQueryDto,
   ): Promise<ApiResponse<Promotion[]>> {
     return this.promotionService.findAll(query);
+  }
+
+  @Get('public')
+  @HttpCode(HttpStatus.OK)
+  async findPublicActive(
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponse<IPublicPromotionResponse[]>> {
+    return this.promotionService.findPublicActive(query);
   }
 
   @Post('check-promotion')

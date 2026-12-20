@@ -15,6 +15,7 @@ describe('PromotionService', () => {
   let promoRepoMock: {
     findOne: jest.Mock;
     findAndCount: jest.Mock;
+    createQueryBuilder: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
     remove: jest.Mock;
@@ -28,6 +29,7 @@ describe('PromotionService', () => {
     promoRepoMock = {
       findOne: jest.fn(),
       findAndCount: jest.fn(),
+      createQueryBuilder: jest.fn(),
       create: jest.fn((data: unknown) => data),
       save: jest.fn((data: unknown) => Promise.resolve(data)),
       remove: jest.fn(),
@@ -151,6 +153,70 @@ describe('PromotionService', () => {
       await expect(
         service.checkPromotion({ code: 'FULLUSE' }),
       ).rejects.toBeInstanceOf(CustomException);
+    });
+  });
+
+  describe('findPublicActive', () => {
+    it('chỉ trả các trường công khai, tính remainingUsage và phân trang đúng', async () => {
+      const qbMock = {
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([
+          [
+            {
+              id: 7,
+              code: 'WEEKEND20',
+              description: 'Giảm 20% cuối tuần',
+              discountType: EDiscountType.PERCENTAGE,
+              discountValue: 20,
+              startDate: new Date('2026-12-01'),
+              endDate: new Date('2026-12-31'),
+              maxUsage: 100,
+              usedCount: 35,
+              isActive: true,
+              movieId: 5,
+              movie: {
+                id: 5,
+                title: 'Địa Đạo',
+                posterUrl: 'https://cdn.example.com/poster.jpg',
+              },
+            },
+          ],
+          1,
+        ]),
+      };
+      promoRepoMock.createQueryBuilder.mockReturnValue(qbMock);
+
+      const response = await service.findPublicActive({
+        page: 1,
+        pageSize: 12,
+      });
+
+      expect(response.success).toBe(true);
+      expect(response.pagination).toEqual({
+        page: 1,
+        pageSize: 12,
+        totalItems: 1,
+        totalPages: 1,
+      });
+      expect(response.data?.[0]).toEqual(
+        expect.objectContaining({
+          id: 7,
+          code: 'WEEKEND20',
+          remainingUsage: 65,
+          movie: {
+            id: 5,
+            title: 'Địa Đạo',
+            posterUrl: 'https://cdn.example.com/poster.jpg',
+          },
+        }),
+      );
+      expect(response.data?.[0]).not.toHaveProperty('usedCount');
     });
   });
 });

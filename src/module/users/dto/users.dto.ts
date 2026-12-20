@@ -1,6 +1,7 @@
 import {
   IsDateString,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -37,6 +38,13 @@ export class SearchUsersQueryDto {
 export class UpdateUserStatusDto {
   @IsEnum(EUserStatus, { message: 'Trạng thái tài khoản không hợp lệ' })
   status: EUserStatus;
+}
+
+export class UpdateUserRoleDto {
+  @IsIn([EUserRole.CUSTOMER, EUserRole.STAFF], {
+    message: 'Chỉ cho phép phân quyền giữa Khách hàng và Nhân viên',
+  })
+  role: EUserRole.CUSTOMER | EUserRole.STAFF;
 }
 
 export class UpdateProfileDto {
