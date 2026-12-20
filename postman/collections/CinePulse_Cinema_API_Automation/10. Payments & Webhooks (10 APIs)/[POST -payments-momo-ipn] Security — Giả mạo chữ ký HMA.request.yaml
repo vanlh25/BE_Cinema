@@ -1,0 +1,36 @@
+$kind: http-request
+name: "[POST /payments/momo/ipn] Security — Giả mạo chữ ký HMAC MoMo bị từ chối (không đánh dấu PAID)"
+url: "{{baseUrl}}/payments/momo/ipn"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "partnerCode": "MOMO",
+      "orderId": "{{qaBookingCode}}",
+      "requestId": "req-fake-1",
+      "amount": 1000,
+      "orderInfo": "Fake",
+      "orderType": "momo_wallet",
+      "transId": 123456,
+      "resultCode": 0,
+      "message": "Success",
+      "payType": "qr",
+      "responseTime": 1700000000000,
+      "extraData": "",
+      "signature": "invalid_fake_hmac_signature"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Chữ ký giả bị từ chối (400/204 không xác nhận đơn)', () => pm.expect([204, 400, 401, 403]).to.include(pm.response.code));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không phát sinh lỗi server 500', () => pm.expect(pm.response.code).to.be.below(500));
+      pm.test('Phản hồi không lộ secret key', () => pm.expect(pm.response.text()).to.not.include('MOMO_SECRET'));
+      pm.test('Endpoint IPN không bị chặn bởi rate limiter 429', () => pm.expect(pm.response.code).to.not.eql(429));
+    language: text/javascript
+order: 9000

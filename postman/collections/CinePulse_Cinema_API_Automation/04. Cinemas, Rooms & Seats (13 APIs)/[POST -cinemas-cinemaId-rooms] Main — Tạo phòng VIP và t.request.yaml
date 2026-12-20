@@ -1,0 +1,34 @@
+$kind: http-request
+name: "[POST /cinemas/:cinemaId/rooms] Main — Tạo phòng VIP và tự sinh đúng 40 ghế theo cấu hình"
+url: "{{baseUrl}}/cinemas/{{createdCinemaId}}/rooms"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "name": "Phòng QA VIP",
+      "roomType": "VIP",
+      "status": "ACTIVE"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 201', () => pm.response.to.have.status(201));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Phòng VIP tự nhận đúng 4x10=40 ghế từ room_type_configs', () => {
+        const r = pm.response.json().data;
+        pm.expect(r.rows).to.eql(4);
+        pm.expect(r.columns).to.eql(10);
+        pm.expect(r.totalSeats).to.eql(40);
+        pm.environment.set('createdRoomId', String(r.id));
+      });
+    language: text/javascript
+order: 8000

@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[PUT /users/:id/status] Exception — Admin tự khóa chính mình bị chặn 400 CANNOT_BLOCK_SELF"
+url: "{{baseUrl}}/users/1/status"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "status": "BLOCKED"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["CANNOT_BLOCK_SELF"]).to.include(j.error.code); });
+    language: text/javascript
+order: 7000

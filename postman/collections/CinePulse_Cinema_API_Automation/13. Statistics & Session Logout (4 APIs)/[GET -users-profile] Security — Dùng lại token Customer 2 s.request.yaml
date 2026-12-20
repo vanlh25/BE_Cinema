@@ -1,0 +1,18 @@
+$kind: http-request
+name: "[GET /users/profile] Security — Dùng lại token Customer 2 sau khi logout bị chặn 401 ngay lập tức"
+url: "{{baseUrl}}/users/profile"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customer2Token}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 401', () => pm.response.to.have.status(401));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["TOKEN_REVOKED","UNAUTHORIZED"]).to.include(j.error.code); });
+    language: text/javascript
+order: 7000

@@ -1,0 +1,42 @@
+$kind: http-request
+name: "[POST /showtimes/bulk] Main — Tạo suất hàng loạt 2 khung giờ trong 1 ngày không trùng"
+url: "{{baseUrl}}/showtimes/bulk"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "movieId": 2,
+      "cinemaId": 1,
+      "primaryRoomId": 2,
+      "startDate": "2027-01-03",
+      "endDate": "2027-01-03",
+      "timeSlots": [
+        "09:00",
+        "18:00"
+      ],
+      "format": "FORMAT_3D",
+      "status": "SCHEDULED"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 201', () => pm.response.to.have.status(201));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Tạo thành công đúng 2 suất và lưu ID để dọn sau', () => {
+        const d = pm.response.json().data;
+        pm.expect(d.successCount).to.eql(2);
+        pm.expect(d.failedCount).to.eql(0);
+        pm.environment.set('bulkShowtimeId1', String(d.createdShowtimes[0].id));
+        pm.environment.set('bulkShowtimeId2', String(d.createdShowtimes[1].id));
+      });
+    language: text/javascript
+order: 9000

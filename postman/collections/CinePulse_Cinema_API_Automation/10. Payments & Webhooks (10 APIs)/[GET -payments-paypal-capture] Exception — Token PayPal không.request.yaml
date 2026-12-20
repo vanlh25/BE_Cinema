@@ -1,0 +1,18 @@
+$kind: http-request
+name: "[GET /payments/paypal/capture] Exception — Token PayPal không hợp lệ vẫn redirect an toàn 302 (không crash 500)"
+url: "{{baseUrl}}/payments/paypal/capture?bookingCode={{qaBookingCode}}&token=FAKE_TOKEN"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Xử lý token PayPal sai an toàn (302 redirect hoặc 400 có kiểm soát)', () => pm.expect([302, 400]).to.include(pm.response.code));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không rò rỉ PAYPAL_CLIENT_SECRET', () => pm.expect(pm.response.text()).to.not.include('PAYPAL_CLIENT_SECRET'));
+      pm.test('Không sập server 500', () => pm.expect(pm.response.code).to.be.below(500));
+      pm.test('Phản hồi có status hợp lệ', () => pm.expect(pm.response.code).to.be.a('number'));
+    language: text/javascript
+settings:
+  followRedirects: false
+order: 13000

@@ -1,0 +1,20 @@
+$kind: http-request
+name: "[GET /payments/vnpay/ipn] Security — Sai chữ ký vnp_SecureHash trả RspCode=97 (Invalid Checksum)"
+url: "{{baseUrl}}/payments/vnpay/ipn?vnp_TxnRef={{qaBookingCode}}&vnp_Amount=25500000&vnp_ResponseCode=00&vnp_TmnCode=FAKE&vnp_SecureHash=deadbeef"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('VNPay IPN trả đúng chuẩn RspCode 97 khi sai chữ ký số', () => {
+        const j = pm.response.json();
+        pm.expect(j.RspCode).to.eql('97');
+        pm.expect(j.Message).to.be.a('string').and.not.empty;
+      });
+      pm.test('Không bị chặn bởi 429 nhờ @SkipThrottle', () => pm.expect(pm.response.code).to.not.eql(429));
+    language: text/javascript
+order: 10000

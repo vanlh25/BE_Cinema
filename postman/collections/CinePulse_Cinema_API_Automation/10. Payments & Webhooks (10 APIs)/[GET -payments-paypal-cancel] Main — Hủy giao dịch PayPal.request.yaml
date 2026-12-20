@@ -1,0 +1,20 @@
+$kind: http-request
+name: "[GET /payments/paypal/cancel] Main — Hủy giao dịch PayPal chuyển hướng 302 về trang kết quả"
+url: "{{baseUrl}}/payments/paypal/cancel?bookingCode={{qaBookingCode}}&token=FAKE_TOKEN"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 302', () => pm.response.to.have.status(302));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Header Location chuyển về /booking/payment-result', () => {
+        pm.expect(pm.response.headers.get('Location') || '').to.include('/booking/payment-result');
+      });
+      pm.test('Không lỗi 500', () => pm.expect(pm.response.code).to.be.below(500));
+      pm.test('Location có chứa mã bookingCode', () => pm.expect(pm.response.headers.get('Location') || '').to.include(pm.environment.get('qaBookingCode')));
+    language: text/javascript
+settings:
+  followRedirects: false
+order: 14000

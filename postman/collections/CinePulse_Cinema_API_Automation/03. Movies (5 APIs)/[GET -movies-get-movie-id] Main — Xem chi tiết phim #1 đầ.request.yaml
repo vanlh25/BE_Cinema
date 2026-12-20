@@ -1,0 +1,22 @@
+$kind: http-request
+name: "[GET /movies/get-movie/:id] Main — Xem chi tiết phim #1 đầy đủ thuộc tính"
+url: "{{baseUrl}}/movies/get-movie/1"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Phim #1 có đủ title, genre, durationMinutes > 0, posterUrl Cloudinary', () => {
+        const m = pm.response.json().data;
+        pm.expect(m.id).to.eql(1);
+        pm.expect(m.title).to.be.a('string').and.not.empty;
+        pm.expect(m.durationMinutes).to.be.a('number').and.above(0);
+        pm.expect(m.posterUrl).to.include('res.cloudinary.com');
+      });
+    language: text/javascript
+order: 4000

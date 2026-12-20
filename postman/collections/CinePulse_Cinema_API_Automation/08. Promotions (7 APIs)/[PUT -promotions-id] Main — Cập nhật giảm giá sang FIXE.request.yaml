@@ -1,0 +1,31 @@
+$kind: http-request
+name: "[PUT /promotions/:id] Main — Cập nhật giảm giá sang FIXED_AMOUNT 25000đ"
+url: "{{baseUrl}}/promotions/{{createdPromotionId}}"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "discountType": "FIXED_AMOUNT",
+      "discountValue": 25000
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Cập nhật thành công FIXED_AMOUNT 25000', () => {
+        const p = pm.response.json().data;
+        pm.expect(p.discountType).to.eql('FIXED_AMOUNT');
+        pm.expect(p.discountValue).to.eql(25000);
+      });
+    language: text/javascript
+order: 10000

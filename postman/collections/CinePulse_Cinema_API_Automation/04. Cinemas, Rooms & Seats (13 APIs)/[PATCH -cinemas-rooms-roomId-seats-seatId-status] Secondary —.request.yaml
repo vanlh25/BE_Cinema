@@ -1,0 +1,28 @@
+$kind: http-request
+name: "[PATCH /cinemas/rooms/:roomId/seats/:seatId/status] Secondary — Mở lại ghế lẻ từ MAINTENANCE về EMPTY"
+url: "{{baseUrl}}/cinemas/rooms/{{createdRoomId}}/seats/{{createdRoomSeatId}}/status"
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "status": "EMPTY"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Trạng thái ghế mở lại thành EMPTY', () => {
+        pm.expect(pm.response.json().data.status).to.eql('EMPTY');
+      });
+    language: text/javascript
+order: 13000

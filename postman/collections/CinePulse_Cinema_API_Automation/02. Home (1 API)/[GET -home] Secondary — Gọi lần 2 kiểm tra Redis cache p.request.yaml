@@ -1,0 +1,20 @@
+$kind: http-request
+name: "[GET /home] Secondary — Gọi lần 2 kiểm tra Redis cache phản hồi nhanh & nhất quán"
+url: "{{baseUrl}}/home"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 1500ms', () => pm.expect(pm.response.responseTime).to.be.below(1500));
+      pm.test('Dữ liệu từ cache nhất quán totalNowShowing >= 50 và totalCinemas >= 5', () => {
+        const st = pm.response.json().data.stats;
+        pm.expect(st.totalNowShowing).to.be.at.least(50);
+        pm.expect(st.totalCinemas).to.be.at.least(5);
+      });
+    language: text/javascript
+order: 2000
