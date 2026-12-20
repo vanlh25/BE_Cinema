@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[GET /home] Main — Tải dữ liệu tổng quan trang chủ (phim, suất chiếu, ưu đãi, thống kê)"
+url: "{{baseUrl}}/home"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('ApiResponse contains message string', () => { const j = pm.response.json(); pm.expect(j.message).to.be.a('string').and.not.empty; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Trả đủ danh sách nowShowing, comingSoon, activePromotions, upcomingShowtimes và stats', () => {
+        const d = pm.response.json().data;
+        pm.expect(d.nowShowing).to.be.an('array').and.not.empty;
+        pm.expect(d.comingSoon).to.be.an('array').and.not.empty;
+        pm.expect(d.activePromotions).to.be.an('array').and.not.empty;
+        pm.expect(d.stats.totalNowShowing).to.be.at.least(50);
+        pm.expect(d.stats.totalComingSoon).to.be.at.least(30);
+        pm.expect(d.stats.totalCinemas).to.be.at.least(5);
+        pm.expect(d.nowShowing[0].posterUrl).to.include('res.cloudinary.com');
+      });
+    language: text/javascript
+order: 1000

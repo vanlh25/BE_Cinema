@@ -1,0 +1,42 @@
+$kind: http-request
+name: "[POST /bookings/staff] Main — Staff lập đơn POS gắn thành viên (customerId=7) tại quầy"
+url: "{{baseUrl}}/bookings/staff"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "showtimeId": 81,
+      "seatIds": [
+        243
+      ],
+      "customerId": 7,
+      "concessions": [
+        {
+          "productId": 4,
+          "quantity": 1
+        }
+      ]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{staffToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 201', () => pm.response.to.have.status(201));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Đơn POS có source=OFFLINE, tổng tiền = ghế COUPLE + 38k nước', () => {
+        const b = pm.response.json().data;
+        pm.expect(b.source).to.eql('OFFLINE');
+        pm.expect([228000, 268000]).to.include(b.totalAmount);
+        pm.environment.set('qaPosBookingId', String(b.id));
+        pm.environment.set('qaPosBookingCode', b.bookingCode);
+      });
+    language: text/javascript
+order: 17000

@@ -1,0 +1,28 @@
+$kind: http-request
+name: "[POST /auth/register] Exception — Đăng ký với OTP sai bị từ chối 400"
+url: "{{baseUrl}}/auth/register"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "email": "newtester.qa2026@gmail.com",
+      "otp": "000000",
+      "password": "Password@123",
+      "confirmPassword": "Password@123"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["OTP_INVALID","OTP_EXPIRED","OTP_NOT_FOUND","BAD_REQUEST"]).to.include(j.error.code); });
+      pm.test('Không cấp accessToken khi OTP không hợp lệ', () => { pm.expect(pm.response.json().data).to.be.undefined; });
+    language: text/javascript
+order: 9000

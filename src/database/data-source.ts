@@ -15,6 +15,7 @@ export const AppDataSource = new DataSource({
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASS || '',
   database: process.env.DB_NAME || 'cinema_db',
+  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
   // Nạp toàn bộ entity trong các module (hỗ trợ cả chạy ts-node và bản build dist)
   entities: [join(__dirname, '../module/**/*.entity{.ts,.js}')],
   migrations: [join(__dirname, '../migrations/*{.ts,.js}')],

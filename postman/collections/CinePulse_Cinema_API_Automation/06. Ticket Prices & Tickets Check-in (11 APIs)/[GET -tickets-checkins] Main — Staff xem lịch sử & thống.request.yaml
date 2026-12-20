@@ -1,0 +1,23 @@
+$kind: http-request
+name: "[GET /tickets/checkins] Main — Staff xem lịch sử & thống kê soát vé theo suất chiếu #1"
+url: "{{baseUrl}}/tickets/checkins?showtimeId=1&page=1&pageSize=20"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{staffToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Thống kê toán học khớp: totalTickets === checkedInCount + pendingCount', () => {
+        const d = pm.response.json().data;
+        const st = d.summary || d.stats || d;
+        pm.expect(st.totalTickets).to.be.above(0);
+        pm.expect(st.checkedInCount + st.pendingCount).to.eql(st.totalTickets);
+      });
+    language: text/javascript
+order: 17000

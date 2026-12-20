@@ -1,0 +1,2 @@
+$kind: collection
+description: Bộ kiểm thử tự động toàn diện cho toàn bộ 93 API của hệ thống rạp chiếu phim CinePulse (13 nhóm module, bao phủ luồng chính, luồng phụ, luồng ngoại lệ, bảo mật RBAC/IDOR và kiểm toán tính toán số liệu).

@@ -1,0 +1,31 @@
+$kind: http-request
+name: "[POST /payments/checkout] Main (POS) — Staff thu tiền mặt CASH xác nhận thanh toán & xuất vé QR ngay"
+url: "{{baseUrl}}/payments/checkout"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "bookingId": "{{qaPosBookingId}}",
+      "method": "CASH"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{staffToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 10000ms', () => pm.expect(pm.response.responseTime).to.be.below(10000));
+      pm.test('Thanh toán CASH hoàn tất ngay với paymentRequired=false', () => {
+        const d = pm.response.json().data;
+        pm.expect(d.paymentRequired).to.eql(false);
+        pm.expect(d.bookingId).to.eql(Number(pm.environment.get('qaPosBookingId')));
+      });
+    language: text/javascript
+order: 5000

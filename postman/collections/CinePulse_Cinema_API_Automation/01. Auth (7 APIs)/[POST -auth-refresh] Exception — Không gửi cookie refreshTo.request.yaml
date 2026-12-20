@@ -1,0 +1,18 @@
+$kind: http-request
+name: "[POST /auth/refresh] Exception — Không gửi cookie refreshToken trả 401"
+url: "{{baseUrl}}/auth/refresh"
+method: POST
+headers:
+  Cookie: refreshToken=invalid.jwt.token
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 401', () => pm.response.to.have.status(401));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["INVALID_REFRESH_TOKEN","REFRESH_TOKEN_MISSING","UNAUTHORIZED"]).to.include(j.error.code); });
+    language: text/javascript
+order: 13000

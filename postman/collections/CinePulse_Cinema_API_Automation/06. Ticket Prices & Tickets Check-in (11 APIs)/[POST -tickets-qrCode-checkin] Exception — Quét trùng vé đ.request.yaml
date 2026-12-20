@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[POST /tickets/:qrCode/checkin] Exception — Quét trùng vé đã soát bị chặn 409"
+url: "{{baseUrl}}/tickets/{{user01Qr1}}/checkin"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "cinemaId": 1
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{staffToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 409', () => pm.response.to.have.status(409));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["TICKET_ALREADY_CHECKED_IN","TICKET_ALREADY_USED","CONFLICT"]).to.include(j.error.code); });
+    language: text/javascript
+order: 16000

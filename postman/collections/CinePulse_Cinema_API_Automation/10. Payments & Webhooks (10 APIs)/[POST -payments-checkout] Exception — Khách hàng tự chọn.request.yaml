@@ -1,0 +1,27 @@
+$kind: http-request
+name: "[POST /payments/checkout] Exception — Khách hàng tự chọn CASH bị chặn 403"
+url: "{{baseUrl}}/payments/checkout"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "bookingId": "{{qaBookingId}}",
+      "method": "CASH"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 403', () => pm.response.to.have.status(403));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["INVALID_PAYMENT_METHOD","CASH_PAYMENT_FORBIDDEN","FORBIDDEN"]).to.include(j.error.code); });
+    language: text/javascript
+order: 3000

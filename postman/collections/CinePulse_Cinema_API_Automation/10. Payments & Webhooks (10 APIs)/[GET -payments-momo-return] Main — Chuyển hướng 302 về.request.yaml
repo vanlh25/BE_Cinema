@@ -1,0 +1,22 @@
+$kind: http-request
+name: "[GET /payments/momo/return] Main — Chuyển hướng 302 về FE /booking/payment-result"
+url: "{{baseUrl}}/payments/momo/return?orderId={{user01PaidBookingCode}}"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 302', () => pm.response.to.have.status(302));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Location chứa /booking/payment-result?bookingCode=...', () => {
+        const loc = pm.response.headers.get('Location') || '';
+        pm.expect(loc).to.include('/booking/payment-result?bookingCode=');
+        pm.expect(loc).to.include(pm.environment.get('user01PaidBookingCode'));
+      });
+      pm.test('Redirect không lỗi 5xx', () => pm.expect(pm.response.code).to.be.below(500));
+      pm.test('Header Location tồn tại và không rỗng', () => pm.expect(pm.response.headers.has('Location')).to.eql(true));
+    language: text/javascript
+settings:
+  followRedirects: false
+order: 12000
