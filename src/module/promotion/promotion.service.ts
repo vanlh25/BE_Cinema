@@ -26,7 +26,27 @@ export interface ICheckedPromotionResponse {
   movieId: number | null;
 }
 
+export interface IPublicPromotionMovie {
+  id: number;
+  title: string;
+  posterUrl: string | null;
+}
+
+export interface IPublicPromotionResponse {
+  id: number;
+  code: string;
+  description: string | null;
+  discountType: EDiscountType;
+  discountValue: number;
+  startDate: Date;
+  endDate: Date;
+  movieId: number | null;
+  movie: IPublicPromotionMovie | null;
+  remainingUsage: number | null;
+}
+
 const VIETNAM_OFFSET = '+07:00';
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const MAX_PERCENTAGE_DISCOUNT = 100;
 
 @Injectable()
@@ -99,6 +119,65 @@ export class PromotionService {
       true,
       'Lấy danh sách khuyến mãi thành công',
       promotions,
+      { page, pageSize, totalItems, totalPages },
+    );
+  }
+
+  /**
+   * Trả danh sách ưu đãi công khai đang hiệu lực theo ngày giờ Việt Nam,
+   * còn lượt sử dụng và chỉ lọc các trường an toàn cho khách hàng.
+   */
+  async findPublicActive(
+    query: PaginationQueryDto,
+  ): Promise<ApiResponse<IPublicPromotionResponse[]>> {
+    const { page, pageSize } = query;
+    const skip = (page - 1) * pageSize;
+    const todayVN = new Intl.DateTimeFormat('en-CA', {
+      timeZone: VIETNAM_TIMEZONE,
+    }).format(new Date());
+
+    const [promotions, totalItems] = await this.promotionRepository
+      .createQueryBuilder('promotion')
+      .leftJoinAndSelect('promotion.movie', 'movie')
+      .where('promotion.isActive = true')
+      .andWhere('promotion.startDate <= :todayVN', { todayVN })
+      .andWhere('promotion.endDate >= :todayVN', { todayVN })
+      .andWhere(
+        '(promotion.maxUsage IS NULL OR promotion.usedCount < promotion.maxUsage)',
+      )
+      .orderBy('promotion.endDate', 'ASC')
+      .addOrderBy('promotion.id', 'DESC')
+      .skip(skip)
+      .take(pageSize)
+      .getManyAndCount();
+
+    const totalPages = Math.ceil(totalItems / pageSize);
+    const publicItems: IPublicPromotionResponse[] = promotions.map((item) => ({
+      id: item.id,
+      code: item.code,
+      description: item.description ?? null,
+      discountType: item.discountType,
+      discountValue: item.discountValue,
+      startDate: item.startDate,
+      endDate: item.endDate,
+      movieId: item.movieId ?? null,
+      movie: item.movie
+        ? {
+            id: item.movie.id,
+            title: item.movie.title,
+            posterUrl: item.movie.posterUrl ?? null,
+          }
+        : null,
+      remainingUsage:
+        item.maxUsage !== null && item.maxUsage !== undefined
+          ? Math.max(0, item.maxUsage - item.usedCount)
+          : null,
+    }));
+
+    return new ApiResponse(
+      true,
+      'Lấy danh sách ưu đãi đang áp dụng thành công',
+      publicItems,
       { page, pageSize, totalItems, totalPages },
     );
   }
