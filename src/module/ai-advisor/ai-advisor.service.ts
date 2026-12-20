@@ -1,7 +1,12 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Anthropic from '@anthropic-ai/sdk';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
+import {
+  ApiError,
+  GenerateContentResponse,
+  GoogleGenAI,
+  ThinkingLevel,
+} from '@google/genai';
+import { z } from 'zod';
 import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
@@ -18,7 +23,7 @@ import {
 } from './advisor-prompt';
 import {
   AI_MAX_OUTPUT_TOKENS,
-  ANTHROPIC_CLIENT,
+  GEMINI_CLIENT,
   DAY_SECONDS,
   DEFAULT_AI_MODEL,
   MAX_SHOWTIMES_PER_SUGGESTION,
@@ -54,7 +59,7 @@ export class AiAdvisorService {
   private readonly logger = new Logger(AiAdvisorService.name);
 
   constructor(
-    @Inject(ANTHROPIC_CLIENT) private readonly anthropic: Anthropic | null,
+    @Inject(GEMINI_CLIENT) private readonly gemini: GoogleGenAI | null,
     private readonly catalogService: AdvisorCatalogService,
     private readonly redisService: RedisService,
     private readonly config: ConfigService,
@@ -66,7 +71,7 @@ export class AiAdvisorService {
    * @param userId ID người hỏi lấy từ JWT, dùng để giới hạn số lượt
    * @param dto Câu hỏi và lịch sử hội thoại gần nhất
    * @returns Câu trả lời kèm thẻ phim đã đối chiếu lại với cơ sở dữ liệu
-   * @throws CustomException (429) Khi hết lượt hỏi
+   * @throws CustomException (429) Khi hết lượt hỏi của tài khoản hoặc hết hạn mức Gemini
    * @throws CustomException (503) Khi chưa cấu hình hoặc dịch vụ AI gặp lỗi
    */
   async chat(
@@ -74,7 +79,7 @@ export class AiAdvisorService {
     dto: ChatRequestDto,
   ): Promise<ApiResponse<IAdvisorReply>> {
     // Bước 1: Chưa có key thì báo sớm, không trừ lượt của khách
-    if (!this.anthropic) {
+    if (!this.gemini) {
       throw this.unavailable();
     }
 
@@ -83,7 +88,7 @@ export class AiAdvisorService {
 
     // Bước 3: Nạp phim và suất chiếu thật rồi gọi model
     const catalog = await this.catalogService.getCatalog();
-    const answer = await this.askModel(this.anthropic, catalog, dto);
+    const answer = await this.askModel(this.gemini, catalog, dto);
 
     // Bước 4: Đối chiếu lại mọi ID, thông tin trên thẻ lấy từ cơ sở dữ liệu
     return new ApiResponse(true, 'Trợ lý đã trả lời', {
@@ -119,7 +124,7 @@ export class AiAdvisorService {
   }
 
   private async askModel(
-    client: Anthropic,
+    client: GoogleGenAI,
     catalog: IAdvisorCatalog,
     dto: ChatRequestDto,
   ): Promise<IAdvisorAnswer> {
@@ -131,67 +136,68 @@ export class AiAdvisorService {
       (item) => item.role === EChatRole.USER,
     );
     const pastTurns = firstUserIndex < 0 ? [] : history.slice(firstUserIndex);
-    // Chỉ dòng Opus hỗ trợ tự chuyển model dự phòng khi câu hỏi bị từ chối
-    const fallbackOptions = model.startsWith('claude-opus')
-      ? {
-          betas: ['server-side-fallback-2026-07-01'],
-          fallbacks: 'default' as const,
-        }
-      : {};
 
-    let response: Anthropic.Beta.Messages.BetaMessage;
+    let response: GenerateContentResponse;
     try {
-      response = await client.beta.messages.create({
-        ...fallbackOptions,
+      response = await client.models.generateContent({
         model,
-        max_tokens: AI_MAX_OUTPUT_TOKENS,
-        output_config: {
-          effort: 'low',
-          format: betaZodOutputFormat(advisorAnswerSchema),
-        },
-        system: [
-          {
-            type: 'text',
-            text: buildSystemPrompt(catalog),
-            cache_control: { type: 'ephemeral' },
-          },
-        ],
-        messages: [
+        contents: [
           ...pastTurns.map((item) => ({
-            role: item.role,
-            content: item.content,
+            // Gemini gọi lượt của trợ lý là "model"
+            role: item.role === EChatRole.USER ? 'user' : 'model',
+            parts: [{ text: item.content }],
           })),
           {
-            role: 'user' as const,
-            content: `(Bây giờ là ${formatVietnamTime(new Date())}, giờ Việt Nam)\n${dto.message}`,
+            role: 'user',
+            parts: [
+              {
+                text: `(Bây giờ là ${formatVietnamTime(new Date())}, giờ Việt Nam)\n${dto.message}`,
+              },
+            ],
           },
         ],
+        config: {
+          systemInstruction: buildSystemPrompt(catalog),
+          responseMimeType: 'application/json',
+          responseJsonSchema: z.toJSONSchema(advisorAnswerSchema),
+          maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
       });
     } catch (error) {
-      // Chỉ ghi mã lỗi, không trả chi tiết nhà cung cấp ra client
+      // Chỉ ghi mã lỗi ở log, không trả chi tiết nhà cung cấp ra client
       this.logger.error(
-        error instanceof Anthropic.APIError
-          ? `Claude API lỗi ${error.status ?? 'kết nối'}: ${error.message}`
-          : `Không gọi được Claude API: ${String(error)}`,
+        error instanceof ApiError
+          ? `Gemini API lỗi ${error.status}: ${error.message}`
+          : `Không gọi được Gemini API: ${String(error)}`,
       );
+      // Gói miễn phí có hạn mức chung cho cả hệ thống
+      if (
+        error instanceof ApiError &&
+        error.status === Number(HttpStatus.TOO_MANY_REQUESTS)
+      ) {
+        throw new CustomException(
+          HttpStatus.TOO_MANY_REQUESTS,
+          'AI_PROVIDER_QUOTA',
+          'Trợ lý phim đang quá tải, bạn thử lại sau nhé.',
+        );
+      }
       throw this.unavailable();
     }
 
-    if (response.stop_reason === 'refusal') {
+    const finishReason = response.candidates?.[0]?.finishReason;
+    if (response.promptFeedback?.blockReason || finishReason === 'SAFETY') {
       return {
         reply: 'Mình chưa hỗ trợ được câu này. Bạn hỏi mình về phim hoặc lịch chiếu nhé.',
         suggestions: [],
       };
     }
 
-    const text = response.content
-      .map((block) => (block.type === 'text' ? block.text : ''))
-      .join('');
     try {
-      return advisorAnswerSchema.parse(JSON.parse(text));
+      return advisorAnswerSchema.parse(JSON.parse(response.text ?? ''));
     } catch {
       this.logger.error(
-        `Claude trả dữ liệu không đúng định dạng (stop_reason=${response.stop_reason})`,
+        `Gemini trả dữ liệu không đúng định dạng (finishReason=${finishReason})`,
       );
       throw this.unavailable();
     }

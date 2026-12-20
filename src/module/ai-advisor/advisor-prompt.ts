@@ -36,7 +36,7 @@ export function formatVietnamTime(date: Date): string {
 
 /**
  * Ghép hướng dẫn và danh mục thành system prompt.
- * Không chèn giờ hiện tại vào đây để phần này giữ nguyên giữa các lượt và dùng lại được prompt cache.
+ * Không chèn giờ hiện tại vào đây để phần này giữ nguyên giữa các lượt và dùng lại được cache ngầm của model.
  */
 export function buildSystemPrompt(catalog: IAdvisorCatalog): string {
   const data = {

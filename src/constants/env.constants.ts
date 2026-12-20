@@ -55,6 +55,6 @@ export const ENV_VARS = {
   PAYPAL_WEBHOOK_ID: 'PAYPAL_WEBHOOK_ID',
 
   // Trợ lý phim AI
-  ANTHROPIC_API_KEY: 'ANTHROPIC_API_KEY',
+  GEMINI_API_KEY: 'GEMINI_API_KEY',
   AI_MODEL: 'AI_MODEL',
 } as const;

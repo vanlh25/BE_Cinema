@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import Anthropic from '@anthropic-ai/sdk';
+import { ApiError, GoogleGenAI } from '@google/genai';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -34,29 +34,31 @@ const catalog: IAdvisorCatalog = {
 };
 
 function setup(response: object | Error, count = 1, hasKey = true) {
-  const create = jest.fn(() =>
+  const generate = jest.fn(() =>
     response instanceof Error
       ? Promise.reject(response)
       : Promise.resolve(response),
   );
-  const client = { beta: { messages: { create } } } as unknown as Anthropic;
+  const client = {
+    models: { generateContent: generate },
+  } as unknown as GoogleGenAI;
   const service = new AiAdvisorService(
     hasKey ? client : null,
     { getCatalog: () => Promise.resolve(catalog) } as AdvisorCatalogService,
     { incrementWithTtl: () => Promise.resolve(count) } as unknown as RedisService,
     { get: () => undefined } as unknown as ConfigService,
   );
-  return { service, create };
+  return { service, generate };
 }
 
 const answer = (body: object) => ({
-  stop_reason: 'end_turn',
-  content: [{ type: 'text', text: JSON.stringify(body) }],
+  text: JSON.stringify(body),
+  candidates: [{ finishReason: 'STOP' }],
 });
 
 describe('AiAdvisorService', () => {
   it('drops made-up, foreign and past ids from suggestions', async () => {
-    const { service, create } = setup(
+    const { service, generate } = setup(
       answer({
         reply: 'Gợi ý cho bạn',
         suggestions: [
@@ -71,13 +73,13 @@ describe('AiAdvisorService', () => {
 
     expect(result.data?.suggestions).toHaveLength(1);
     expect(result.data?.suggestions[0].showtimes.map((s) => s.showtimeId)).toEqual([10]);
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'claude-opus-5-5', fallbacks: 'default' }),
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'gemini-3.8-flash' }),
     );
   });
 
-  it('answers politely when the model refuses', async () => {
-    const { service } = setup({ stop_reason: 'refusal', content: [] });
+  it('answers politely when the question is blocked', async () => {
+    const { service } = setup({ promptFeedback: { blockReason: 'SAFETY' } });
 
     const result = await service.chat(7, { message: 'x' });
 
@@ -86,11 +88,17 @@ describe('AiAdvisorService', () => {
 
   it.each([
     ['provider error', new Error('boom')],
-    ['cut off output', { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"re' }] }],
+    ['cut off output', { text: '{"re', candidates: [{ finishReason: 'MAX_TOKENS' }] }],
   ])('returns 503 on %s', async (_name, response) => {
     const { service } = setup(response);
 
     await expect(service.chat(7, { message: 'x' })).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('returns 429 when the Gemini quota runs out', async () => {
+    const { service } = setup(new ApiError({ status: 429, message: 'quota' }));
+
+    await expect(service.chat(7, { message: 'x' })).rejects.toMatchObject({ status: 429 });
   });
 
   it('does not call the model without a key or over quota', async () => {
@@ -99,6 +107,6 @@ describe('AiAdvisorService', () => {
 
     await expect(noKey.service.chat(7, { message: 'x' })).rejects.toMatchObject({ status: 503 });
     await expect(overQuota.service.chat(7, { message: 'x' })).rejects.toMatchObject({ status: 429 });
-    expect(overQuota.create).not.toHaveBeenCalled();
+    expect(overQuota.generate).not.toHaveBeenCalled();
   });
 });

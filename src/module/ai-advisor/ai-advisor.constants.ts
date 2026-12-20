@@ -1,8 +1,8 @@
-export const DEFAULT_AI_MODEL = 'claude-opus-5-5';
-export const ANTHROPIC_CLIENT = Symbol('ANTHROPIC_CLIENT');
+export const DEFAULT_AI_MODEL = 'gemini-3.8-flash';
+export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
 
 export const AI_REQUEST_TIMEOUT_MS = 30_000;
-export const AI_MAX_RETRIES = 1;
+export const AI_MAX_ATTEMPTS = 2;
 // Bao gồm cả phần model suy nghĩ lẫn câu trả lời
 export const AI_MAX_OUTPUT_TOKENS = 4000;
 
