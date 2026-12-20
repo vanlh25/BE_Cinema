@@ -88,7 +88,7 @@ export class NotificationGateway
     // Gắn user đã xác thực vào socket.data và chỉ cho phép join duy nhất room của chính user này
     client.data.user = user;
     const room = this.getRoomName(user.id);
-    await client.join(room);
+    await this.joinOwnerRoom(client, user.id);
 
     this.logger.debug(
       `Client ${client.id} (user #${user.id}) connected & joined ${room}`,
@@ -106,17 +106,11 @@ export class NotificationGateway
     // SECURITY: Luôn lấy userId từ JWT đã xác thực, tuyệt đối bỏ qua userId do client gửi trong payload
     const authenticatedUser = client.data.user;
     if (!authenticatedUser) {
-      client.emit('error', { message: 'Chưa xác thực người dùng' });
-      client.disconnect(true);
+      // Handshake có thể vẫn đang kiểm tra JWT; handleConnection sẽ tự join hoặc từ chối.
       return;
     }
 
-    const room = this.getRoomName(authenticatedUser.id);
-    await client.join(room);
-    client.emit('joined', {
-      userId: authenticatedUser.id,
-      message: 'Đã kết nối kênh nhận thông báo của bạn.',
-    });
+    await this.joinOwnerRoom(client, authenticatedUser.id);
   }
 
   @SubscribeMessage('leave-notification')
@@ -139,6 +133,15 @@ export class NotificationGateway
     const room = this.getRoomName(userId);
     this.server.to(room).emit('new-notification', notification);
     this.logger.debug(`[new-notification] emitted to room=${room}`);
+  }
+
+  private async joinOwnerRoom(client: ISocketWithUser, userId: number): Promise<void> {
+    await client.join(this.getRoomName(userId));
+    // Client chỉ tải lại sau khi đã vào room, tránh mất sự kiện trong lúc xác thực.
+    client.emit('joined', {
+      userId,
+      message: 'Đã kết nối kênh nhận thông báo của bạn.',
+    });
   }
 
   private getRoomName(userId: number): string {
