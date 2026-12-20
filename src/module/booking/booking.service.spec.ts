@@ -181,6 +181,19 @@ describe('BookingService', () => {
     service = module.get<BookingService>(BookingService);
   });
 
+  describe('loyalty discount cap', () => {
+    it('limits combo redemption to 20% of the order', () => {
+      const resolve = (service as unknown as {
+        resolvePointsDiscount: (subtotal: number, points: number) => unknown;
+      }).resolvePointsDiscount.bind(service);
+
+      expect(resolve(200000, 109000)).toEqual({
+        pointsUsed: 40000,
+        pointsDiscountAmount: 40000,
+      });
+    });
+  });
+
   describe('seat hold limit', () => {
     it('rejects a hold that would push the customer past eight seats', async () => {
       seatHoldRepo.find.mockResolvedValue(
