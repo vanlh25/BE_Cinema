@@ -3,10 +3,14 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
+import { SeatHold } from '../booking/entities/seat-hold.entity';
+import { ESeatHoldStatus } from '../booking/enums/booking.enum';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
+import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 import { Ticket } from '../ticket/entities/ticket.entity';
+import { ETicketStatus } from '../ticket/enums/ticket.enum';
 import {
   CreateCinemaDto,
   GetCinemasQueryDto,
@@ -67,6 +71,8 @@ export class CinemaService {
     private readonly showtimeRepository: Repository<Showtime>,
     @InjectRepository(Ticket)
     private readonly ticketRepository: Repository<Ticket>,
+    @InjectRepository(SeatHold)
+    private readonly seatHoldRepository: Repository<SeatHold>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
@@ -516,6 +522,88 @@ export class CinemaService {
       order: { row: 'ASC', number: 'ASC' },
     });
     return new ApiResponse(true, 'Lấy danh sách ghế thành công', seats);
+  }
+
+  /**
+   * Chuyển trạng thái hoạt động / bảo trì cho từng ghế lẻ trong phòng chiếu.
+   * Khi chuyển sang MAINTENANCE, bắt buộc kiểm tra ghế không có vé ACTIVE hoặc lượt giữ ghế còn hiệu lực ở suất chiếu sắp/đang diễn ra.
+   */
+  async updateSeatStatus(
+    roomId: number,
+    seatId: number,
+    status: ESeatStatus,
+  ): Promise<ApiResponse<Seat>> {
+    const seat = await this.seatRepository.findOne({
+      where: { id: seatId, roomId },
+    });
+
+    if (!seat) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'SEAT_NOT_FOUND',
+        'Không tìm thấy ghế trong phòng chiếu này',
+      );
+    }
+
+    if (seat.status === status) {
+      return new ApiResponse(true, 'Trạng thái ghế không thay đổi', seat);
+    }
+
+    if (status === ESeatStatus.MAINTENANCE) {
+      const upcomingStatuses = [
+        EShowtimeStatus.SCHEDULED,
+        EShowtimeStatus.ACTIVE,
+      ];
+      const now = new Date();
+
+      const [activeTicketCount, activeHoldCount] = await Promise.all([
+        this.ticketRepository
+          .createQueryBuilder('ticket')
+          .innerJoin('ticket.showtime', 'showtime')
+          .where('ticket.seatId = :seatId', { seatId })
+          .andWhere('ticket.status = :ticketStatus', {
+            ticketStatus: ETicketStatus.ACTIVE,
+          })
+          .andWhere('showtime.status IN (:...upcomingStatuses)', {
+            upcomingStatuses,
+          })
+          .getCount(),
+        this.seatHoldRepository
+          .createQueryBuilder('hold')
+          .innerJoin('hold.showtime', 'showtime')
+          .where('hold.seatId = :seatId', { seatId })
+          .andWhere('showtime.status IN (:...upcomingStatuses)', {
+            upcomingStatuses,
+          })
+          .andWhere(
+            '(hold.status = :confirmedStatus OR (hold.status = :holdingStatus AND hold.expiredAt > :now))',
+            {
+              confirmedStatus: ESeatHoldStatus.CONFIRMED,
+              holdingStatus: ESeatHoldStatus.HOLDING,
+              now,
+            },
+          )
+          .getCount(),
+      ]);
+
+      if (activeTicketCount > 0 || activeHoldCount > 0) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'SEAT_IN_USE',
+          'Không thể chuyển ghế sang bảo trì vì ghế đang có vé đã bán hoặc đang được giữ ở suất chiếu sắp tới',
+        );
+      }
+    }
+
+    seat.status = status;
+    const updated = await this.seatRepository.save(seat);
+    const label = updated.label || `${updated.row}${updated.number}`;
+    const actionText =
+      status === ESeatStatus.MAINTENANCE
+        ? `Đã chuyển ghế ${label} sang trạng thái bảo trì`
+        : `Đã mở lại ghế ${label} để hoạt động`;
+
+    return new ApiResponse(true, actionText, updated);
   }
 
   private escapeLikePattern(value: string): string {
