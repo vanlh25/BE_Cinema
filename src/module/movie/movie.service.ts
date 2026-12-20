@@ -22,6 +22,7 @@ export interface IMovieListItemResponse {
   imageUrl: string;
   posterUrl: string;
   releaseDate: Date;
+  screeningEndDate: Date | null;
   genre: string;
   director: string;
   cast: string;
@@ -214,6 +215,7 @@ export class MovieService {
       imageUrl: movie.posterUrl,
       posterUrl: movie.posterUrl,
       releaseDate: movie.releaseDate,
+      screeningEndDate: movie.screeningEndDate,
       genre: movie.genre,
       director: movie.director,
       cast: movie.cast,
