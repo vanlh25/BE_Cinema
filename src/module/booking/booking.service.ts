@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -26,6 +27,7 @@ import {
   CreateBookingDto,
   HoldSeatsDto,
   ReleaseSeatsDto,
+  MAX_SEATS_PER_BOOKING,
 } from './dto/booking.dto';
 import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
 import { BookingConcession } from './entities/booking-concession.entity';
@@ -78,6 +80,8 @@ interface IComputedConcessionItem {
 
 const SEAT_HOLD_TTL_SECONDS = 300;
 const SEAT_HOLD_DURATION_MS = SEAT_HOLD_TTL_SECONDS * 1000;
+// Thời gian tối đa giữ khóa tuần tự hóa các yêu cầu giữ ghế của cùng một khách
+const SEAT_HOLD_LOCK_TTL_SECONDS = 10;
 const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
@@ -127,6 +131,66 @@ export class BookingService {
    * @throws CustomException (400/404/409) Khi suất chiếu không khả dụng, ghế sai phòng/bảo trì hoặc ghế đã bị giữ/bán
    */
   async holdSeats(
+    userId: number,
+    dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
+    // Khóa theo khách + suất chiếu để hai request song song không cùng vượt qua giới hạn ghế
+    const lockKey = `seat-hold:${dto.showtimeId}:${userId}`;
+    const lockToken = randomUUID();
+    const isLocked = await this.redisService.acquireLock(
+      lockKey,
+      lockToken,
+      SEAT_HOLD_LOCK_TTL_SECONDS,
+    );
+    if (!isLocked) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_HOLD_IN_PROGRESS',
+        'Yêu cầu giữ ghế trước đang được xử lý, vui lòng thử lại',
+      );
+    }
+
+    try {
+      await this.assertSeatHoldLimit(userId, dto);
+      return await this.lockAndSaveSeats(userId, dto);
+    } finally {
+      await this.redisService.releaseLock(lockKey, lockToken);
+    }
+  }
+
+  /**
+   * Giới hạn tổng số ghế một khách đang giữ ở một suất chiếu, cộng dồn qua nhiều request.
+   *
+   * @throws CustomException (409) Khi tổng ghế đang giữ vượt quá MAX_SEATS_PER_BOOKING
+   */
+  private async assertSeatHoldLimit(
+    userId: number,
+    dto: HoldSeatsDto,
+  ): Promise<void> {
+    const activeHolds = await this.seatHoldRepository.find({
+      where: {
+        showtimeId: dto.showtimeId,
+        userId,
+        status: ESeatHoldStatus.HOLDING,
+        expiredAt: MoreThan(new Date()),
+      },
+      select: ['seatId'],
+    });
+    // Gộp ghế đang giữ với ghế mới để việc giữ lại ghế cũ không bị tính hai lần
+    const totalSeatIds = new Set([
+      ...activeHolds.map((hold) => hold.seatId),
+      ...dto.seatIds,
+    ]);
+    if (totalSeatIds.size > MAX_SEATS_PER_BOOKING) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_HOLD_LIMIT_EXCEEDED',
+        `Mỗi khách chỉ được giữ tối đa ${MAX_SEATS_PER_BOOKING} ghế cho một suất chiếu`,
+      );
+    }
+  }
+
+  private async lockAndSaveSeats(
     userId: number,
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
