@@ -7,7 +7,6 @@ import { DataSource, In, LessThan, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
-import { BookingConcession } from '../booking/entities/booking-concession.entity';
 import { Booking } from '../booking/entities/booking.entity';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import {
@@ -17,16 +16,15 @@ import {
 } from '../booking/enums/booking.enum';
 import { SeatGateway } from '../booking/seat.gateway';
 import { ERoomType } from '../cinema/enums/cinema.enum';
-import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { MailService } from '../mails/mail.service';
 import { ENotificationType } from '../notification/enums/notification.enum';
-import { Promotion } from '../promotion/entities/promotion.entity';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
 import { RedisService } from '../redis/redis.service';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { TicketService } from '../ticket/ticket.service';
 import { User } from '../users/entities/user.entity';
 import { EUserRole } from '../users/enums/user.enum';
+import { LOYALTY_EARN_RATE } from './constants/loyalty.constants';
 import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
 import { Payment } from './entities/payment.entity';
 import {
@@ -36,7 +34,9 @@ import {
 } from './enums/payment.enum';
 import { IMoMoIpnPayload, MomoService } from './services/momo.service';
 import { PaypalService } from './services/paypal.service';
+import { RefundService } from './services/refund.service';
 import { VnpayQueryParams, VnpayService } from './services/vnpay.service';
+import { restoreBookingResources } from './utils/restore-booking-resources';
 
 export interface IPrepareCheckoutResponse {
   bookingId: number;
@@ -95,7 +95,6 @@ export interface IVnpayIpnResponse {
   Message: string;
 }
 
-const LOYALTY_EARN_RATE = 0.1;
 const EXPIRE_CRON_LOCK_KEY = 'cron:expire-overdue-bookings';
 const EXPIRE_CRON_LOCK_TTL_SECONDS = 50;
 
@@ -104,6 +103,7 @@ export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
 
   constructor(
+    private readonly refundService: RefundService,
     @InjectRepository(Payment)
     private readonly paymentRepository: Repository<Payment>,
     @InjectRepository(Booking)
@@ -338,10 +338,11 @@ export class PaymentService {
         break;
       case EPaymentMethod.VNPAY:
         payUrl = this.vnpayService.buildPaymentUrl(
-          booking.bookingCode,
-          booking.totalAmount,
-          ipAddr,
-        );
+        booking.bookingCode,
+        booking.totalAmount,
+        ipAddr,
+        booking.expiredAt,
+      );
         break;
       case EPaymentMethod.PAYPAL: {
         const result = await this.paypalService.buildPaymentUrl(
@@ -479,10 +480,15 @@ export class PaymentService {
       return;
     }
 
+    // Đơn đã hủy/hết hạn nhưng cổng báo thu được tiền: ghi nhận để hoàn lại
     if (booking.status !== EBookingStatus.PENDING) {
-      this.logger.warn(
-        `MoMo IPN: ${orderId} has status=${booking.status} — ignore`,
-      );
+      if (resultCode === 0) {
+        await this.refundService.recordLatePayment(
+          booking.id,
+          EPaymentMethod.MOMO,
+          transId,
+        );
+      }
       return;
     }
 
@@ -535,10 +541,16 @@ export class PaymentService {
       return { RspCode: '02', Message: 'Order already confirmed' };
     }
 
+    // Đơn đã hủy/hết hạn nhưng cổng báo thu được tiền: ghi nhận để hoàn lại
     if (booking.status !== EBookingStatus.PENDING) {
-      this.logger.warn(
-        `VNPay IPN: ${orderId} has status=${booking.status} — ignore`,
-      );
+      if (responseCode === '00' && transactionStatus === '00') {
+        await this.refundService.recordLatePayment(
+          booking.id,
+          EPaymentMethod.VNPAY,
+          transId,
+        );
+        return { RspCode: '00', Message: 'Confirm Success' };
+      }
       return { RspCode: '02', Message: 'Order already processed' };
     }
 
@@ -698,11 +710,13 @@ export class PaymentService {
 
       // Chống ghi đè đơn đã EXPIRED hoặc CANCELLED thành PAID
       if (lockedBooking.status !== EBookingStatus.PENDING) {
-        this.logger.warn(
-          `Bỏ qua xác nhận thanh toán cho đơn ${lockedBooking.bookingCode} vì trạng thái hiện tại là ${lockedBooking.status}`,
-        );
+        // Đơn vừa bị hủy trong lúc cổng xác nhận: chuyển sang chờ hoàn tiền
         await queryRunner.rollbackTransaction();
-        return;
+        return this.refundService.recordLatePayment(
+          lockedBooking.id,
+          method,
+          transactionCode,
+        );
       }
 
       // Bước 2: Cập nhật trạng thái Booking -> PAID và Payment -> SUCCESS
@@ -889,18 +903,9 @@ export class PaymentService {
         return false;
       }
 
-      const [existingPayment, seatHolds, bookingConcessions] =
-        await Promise.all([
-          queryRunner.manager.findOne(Payment, {
-            where: { bookingId: lockedBooking.id },
-          }),
-          queryRunner.manager.find(SeatHold, {
-            where: { bookingId: lockedBooking.id },
-          }),
-          queryRunner.manager.find(BookingConcession, {
-            where: { bookingId: lockedBooking.id },
-          }),
-        ]);
+      const existingPayment = await queryRunner.manager.findOne(Payment, {
+        where: { bookingId: lockedBooking.id },
+      });
 
       await queryRunner.manager.update(
         Booking,
@@ -916,55 +921,13 @@ export class PaymentService {
         );
       }
 
-      const seatHoldIds = seatHolds
-        .filter((h) => h.status !== ESeatHoldStatus.RELEASED)
-        .map((h) => h.id);
-      if (seatHoldIds.length > 0) {
-        await queryRunner.manager.update(
-          SeatHold,
-          { id: In(seatHoldIds) },
-          { status: ESeatHoldStatus.RELEASED },
-        );
-      }
-
-      if (lockedBooking.userId && lockedBooking.pointsUsed > 0) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(User)
-          .set({ loyaltyPoints: () => '"loyaltyPoints" + :pointsUsed' })
-          .where('id = :userId', {
-            userId: lockedBooking.userId,
-            pointsUsed: lockedBooking.pointsUsed,
-          })
-          .execute();
-      }
-
-      if (lockedBooking.promotionId) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(Promotion)
-          .set({ usedCount: () => 'GREATEST("usedCount" - 1, 0)' })
-          .where('id = :promotionId', {
-            promotionId: lockedBooking.promotionId,
-          })
-          .execute();
-      }
-
-      // Hoàn tồn kho bắp nước theo productId tăng dần chống deadlock
-      const sortedConcessions = [...bookingConcessions].sort(
-        (a, b) => a.productId - b.productId,
+      const bookingSeatIds = await restoreBookingResources(
+        queryRunner.manager,
+        lockedBooking,
       );
-      for (const item of sortedConcessions) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(ConcessionProduct)
-          .set({ stockQuantity: () => '"stockQuantity" + :qty' })
-          .where('id = :id', { id: item.productId, qty: item.quantity })
-          .execute();
-      }
 
       releasedShowtimeId = lockedBooking.showtimeId;
-      releasedSeatIds = seatHolds.map((h) => h.seatId);
+      releasedSeatIds = bookingSeatIds;
       releasedHolderId = lockedBooking.staffId ?? lockedBooking.userId ?? null;
       bookingCode = lockedBooking.bookingCode;
       notifyUserId = lockedBooking.userId ?? null;

@@ -69,6 +69,7 @@ export class VnpayService {
     bookingCode: string,
     totalAmount: number,
     ipAddr: string,
+    bookingExpiresAt?: Date | null,
   ): string {
     const tmnCode = this.getRequiredEnv(ENV_VARS.VNP_TMN_CODE);
     const secretKey = this.getRequiredEnv(ENV_VARS.VNP_HASH_SECRET);
@@ -76,7 +77,12 @@ export class VnpayService {
     const returnUrl = this.getRequiredEnv(ENV_VARS.VNP_RETURN_URL);
 
     const now = new Date();
-    const expireAt = new Date(now.getTime() + VNPAY_EXPIRE_MINUTES * 60 * 1000);
+    const maxExpireAt = new Date(now.getTime() + VNPAY_EXPIRE_MINUTES * 60 * 1000);
+    // Link không được sống lâu hơn đơn, tránh khách trả tiền cho đơn đã bị hủy
+    const expireAt =
+      bookingExpiresAt && bookingExpiresAt < maxExpireAt
+        ? bookingExpiresAt
+        : maxExpireAt;
 
     const vnpParams: Record<string, string | number> = {
       vnp_Version: '2.1.0',
