@@ -2,14 +2,16 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { ESeatHoldStatus } from '../booking/enums/booking.enum';
-import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
-import { EDayType } from '../ticket/enums/ticket.enum';
+import { ERoomType, ESeatStatus, ESeatType } from '../cinema/enums/cinema.enum';
+import { resolveSeatType } from '../cinema/utils/seat-layout';
+import { PricingService } from '../pricing/pricing.service';
 import { Showtime } from './entities/showtime.entity';
 
 export type ScheduledShowtime = Showtime & {
-  // Trống khi quản lý chưa cài giá cho loại phòng và ngày này
+  // Giá người lớn của ghế rẻ nhất, trống khi quản lý chưa cài giá
   price: number | null;
+  // Giá người lớn của ghế đắt nhất; bằng price khi phòng chỉ có một mức giá
+  maxPrice: number | null;
   seatsLeft: number;
 };
 
@@ -18,10 +20,9 @@ interface IRawCount {
   count: string;
 }
 
-const VIETNAM_WEEKDAY = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Asia/Ho_Chi_Minh',
-  weekday: 'short',
-});
+interface IRawSeatCount extends IRawCount {
+  seatType: ESeatType;
+}
 
 /** Bổ sung giá vé và số ghế còn cho lịch chiếu công khai. */
 @Injectable()
@@ -29,10 +30,11 @@ export class ShowtimeAvailabilityService {
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    private readonly pricingService: PricingService,
   ) {}
 
   /**
-   * Gắn giá và ghế còn cho cả danh sách bằng ba truy vấn gom nhóm, không truy vấn từng suất.
+   * Gắn giá và ghế còn cho cả danh sách bằng vài truy vấn gom nhóm, không truy vấn từng suất.
    *
    * @param showtimes Các suất đã nạp kèm phòng
    */
@@ -41,12 +43,12 @@ export class ShowtimeAvailabilityService {
       return [];
     }
     const roomIds = [...new Set(showtimes.map((item) => item.roomId))];
-    const [prices, usableSeats, takenSeats] = await Promise.all([
-      this.dataSource.getRepository(TicketPrice).find(),
+    const [rules, usableSeats, takenSeats] = await Promise.all([
+      this.pricingService.loadRules(),
       // Ghế bảo trì không bán nên không tính vào số ghế còn
-      this.dataSource.query<IRawCount[]>(
-        `SELECT "roomId" AS "id", COUNT(*) AS "count" FROM "seats"
-         WHERE "roomId" = ANY($1) AND "status" = $2 GROUP BY "roomId"`,
+      this.dataSource.query<IRawSeatCount[]>(
+        `SELECT "roomId" AS "id", "seatType", COUNT(*) AS "count" FROM "seats"
+         WHERE "roomId" = ANY($1) AND "status" = $2 GROUP BY "roomId", "seatType"`,
         [roomIds, ESeatStatus.EMPTY],
       ),
       // Ghế đã đặt và ghế người khác đang giữ còn hạn đều chưa mua được
@@ -63,34 +65,46 @@ export class ShowtimeAvailabilityService {
       ),
     ]);
 
-    const priceByKey = new Map(
-      prices.map((item) => [`${item.roomType}:${item.dayType}`, item.price]),
+    const takenByShowtime = new Map(
+      // PostgreSQL trả kết quả COUNT dạng chuỗi
+      takenSeats.map((row) => [Number(row.id), Number(row.count)]),
     );
-    const usableByRoom = this.toCountMap(usableSeats);
-    const takenByShowtime = this.toCountMap(takenSeats);
-    return showtimes.map((item) =>
-      Object.assign(item, {
-        price:
-          priceByKey.get(
-            this.priceKey(item.room.roomType, item.publicStartTime),
-          ) ?? null,
+    return showtimes.map((item) => {
+      const roomSeats = usableSeats.filter(
+        (row) => Number(row.id) === item.roomId,
+      );
+      const usableCount = roomSeats.reduce(
+        (sum, row) => sum + Number(row.count),
+        0,
+      );
+      const adultPrices = this.pricingService
+        .listSeatPrices(
+          rules,
+          {
+            roomType: item.room.roomType,
+            format: item.format,
+            startTime: new Date(item.publicStartTime),
+          },
+          this.seatTypesOf(roomSeats, item.room.roomType),
+          true,
+        )
+        .map((price) => price.adult);
+      return Object.assign(item, {
+        price: adultPrices.length > 0 ? Math.min(...adultPrices) : null,
+        maxPrice: adultPrices.length > 0 ? Math.max(...adultPrices) : null,
         seatsLeft: Math.max(
-          (usableByRoom.get(item.roomId) ?? 0) -
-            (takenByShowtime.get(item.id) ?? 0),
+          usableCount - (takenByShowtime.get(item.id) ?? 0),
           0,
         ),
-      }),
-    );
+      });
+    });
   }
 
-  private priceKey(roomType: ERoomType, startTime: Date): string {
-    const weekday = VIETNAM_WEEKDAY.format(startTime);
-    const isWeekend = weekday === 'Sat' || weekday === 'Sun';
-    return `${roomType}:${isWeekend ? EDayType.WEEKEND : EDayType.WEEKDAY}`;
-  }
-
-  // PostgreSQL trả kết quả COUNT dạng chuỗi
-  private toCountMap(rows: IRawCount[]): Map<number, number> {
-    return new Map(rows.map((row) => [Number(row.id), Number(row.count)]));
+  /** Các loại ghế đang bán; phòng chưa có ghế nào vẫn cần một loại để biết đã cài giá hay chưa. */
+  private seatTypesOf(rows: IRawSeatCount[], roomType: ERoomType): ESeatType[] {
+    const seatTypes = rows.map((row) => resolveSeatType(row, roomType));
+    return seatTypes.length > 0
+      ? seatTypes
+      : [resolveSeatType({ seatType: ESeatType.STANDARD }, roomType)];
   }
 }
