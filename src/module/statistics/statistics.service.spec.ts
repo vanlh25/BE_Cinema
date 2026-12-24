@@ -8,6 +8,7 @@ import { Movie } from '../movie/entities/movie.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
+import { GetRevenueQueryDto } from './dto/statistics-query.dto';
 import { StatisticsService } from './statistics.service';
 
 interface MockQueryBuilder {
@@ -124,12 +125,21 @@ describe('StatisticsService (PostgreSQL)', () => {
         { period: '2026-11', revenue: 0 },
       ]);
       expect(bookingQb.addSelect).toHaveBeenCalledWith(
-        "TO_CHAR(booking.createdAt AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')",
+        "TO_CHAR(COALESCE(payment.paymentDate, booking.createdAt) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')",
         'period',
       );
       expect(bookingQb.groupBy).toHaveBeenCalledWith(
-        "TO_CHAR(booking.createdAt AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')",
+        "TO_CHAR(COALESCE(payment.paymentDate, booking.createdAt) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')",
       );
+    });
+
+    it('từ chối ngày bắt đầu sau ngày kết thúc', async () => {
+      await expect(
+        service.getRevenueStatistics({
+          startDate: '2026-12-02',
+          endDate: '2026-12-01',
+        } as GetRevenueQueryDto),
+      ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
     });
 
     it('ném CustomException 500 khi truy vấn PostgreSQL gặp lỗi', async () => {
@@ -165,20 +175,20 @@ describe('StatisticsService (PostgreSQL)', () => {
       expect(mockShowtimeRepo.createQueryBuilder).not.toHaveBeenCalled();
     });
 
-    it('tính tỷ lệ lấp đầy bằng 1 query SQL SUM(room.totalSeats) GROUP BY movieId', async () => {
+    it('lấy doanh thu theo tổng đơn và tỷ lệ lấp đầy theo suất đã chiếu', async () => {
       mockMovieRepo.count.mockResolvedValue(1);
       movieQb.getRawMany.mockResolvedValue([
         {
           id: 1,
           title: 'Dune',
           poster: 'https://cdn.example/dune.jpg',
-          ticketsSold: '40',
-          revenue: '4000000',
+          ticketsSold: '90',
         },
       ]);
       showtimeQb.getRawMany.mockResolvedValue([
-        { movieId: 1, totalCapacity: '160' },
+        { movieId: 1, totalCapacity: '160', soldSeats: '40' },
       ]);
+      bookingQb.getRawMany.mockResolvedValue([{ movieId: 1, revenue: '4000000' }]);
 
       const result = await service.getMoviePerformance({
         page: 1,
@@ -191,12 +201,16 @@ describe('StatisticsService (PostgreSQL)', () => {
           id: 1,
           title: 'Dune',
           poster: 'https://cdn.example/dune.jpg',
-          ticketsSold: 40,
+          ticketsSold: 90,
           revenue: 4000000,
           occupancyRate: 25,
         },
       ]);
       expect(mockShowtimeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+      expect(showtimeQb.andWhere).toHaveBeenCalledWith(
+        'showtime.status = :completed',
+        { completed: 'COMPLETED' },
+      );
     });
   });
 
