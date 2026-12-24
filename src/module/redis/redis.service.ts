@@ -13,6 +13,8 @@ export interface IHoldSeatsAtomicResult {
   conflictedSeatIds: number[];
 }
 
+// Khoảng thời gian token cũ còn dùng được sau khi đã cấp token mới
+const ROTATED_REFRESH_GRACE_SECONDS = 30;
 const DEFAULT_SEAT_HOLD_TTL_SECONDS = 300;
 const SCAN_BATCH_COUNT = 100;
 
@@ -425,6 +427,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   /**
    * Thu hồi 1 Refresh Token cụ thể (dùng khi xoay vòng token hoặc logout 1 thiết bị).
    */
+  /** Rút ngắn hạn của token vừa được thay thay vì xóa ngay, chỉ khi token còn tồn tại. */
+  async expireRefreshTokenSoon(userId: number, jti: string): Promise<void> {
+    // LT: token đã sắp hết hạn từ lần gọi trước thì không được kéo dài thêm
+    await this.client.expire(
+      this.refreshTokenKey(userId, jti),
+      ROTATED_REFRESH_GRACE_SECONDS,
+      'LT',
+    );
+  }
+
   async revokeRefreshToken(userId: number, jti: string): Promise<void> {
     const pipeline = this.client.pipeline();
     pipeline.del(this.refreshTokenKey(userId, jti));

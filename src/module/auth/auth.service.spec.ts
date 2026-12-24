@@ -32,6 +32,7 @@ describe('AuthService', () => {
     saveRefreshToken: jest.Mock;
     hasRefreshToken: jest.Mock;
     revokeRefreshToken: jest.Mock;
+    expireRefreshTokenSoon: jest.Mock;
     revokeAllUserRefreshTokens: jest.Mock;
     blacklistAccessToken: jest.Mock;
     isOtpCooldownActive: jest.Mock;
@@ -70,6 +71,7 @@ describe('AuthService', () => {
       saveRefreshToken: jest.fn().mockResolvedValue(undefined),
       hasRefreshToken: jest.fn(),
       revokeRefreshToken: jest.fn().mockResolvedValue(undefined),
+      expireRefreshTokenSoon: jest.fn().mockResolvedValue(undefined),
       revokeAllUserRefreshTokens: jest.fn().mockResolvedValue(undefined),
       blacklistAccessToken: jest.fn().mockResolvedValue(undefined),
       isOtpCooldownActive: jest.fn().mockResolvedValue(false),
@@ -182,7 +184,7 @@ describe('AuthService', () => {
       );
     });
 
-    it('xoay vòng (rotation) xóa Refresh Token cũ và cấp cặp mới khi hợp lệ', async () => {
+    it('cấp cặp token mới và chỉ cho token cũ sống thêm ít giây', async () => {
       jwtServiceMock.verifyAsync.mockResolvedValue({
         userId: 7,
         version: 2,
@@ -205,7 +207,7 @@ describe('AuthService', () => {
 
       const session = await service.refreshTokens('valid-refresh-token');
 
-      expect(redisServiceMock.revokeRefreshToken).toHaveBeenCalledWith(
+      expect(redisServiceMock.expireRefreshTokenSoon).toHaveBeenCalledWith(
         7,
         'old-jti',
       );
@@ -215,31 +217,45 @@ describe('AuthService', () => {
   });
 
   describe('logout', () => {
-    it('tăng tokenVersion, đưa Access Token vào blacklist và thu hồi toàn bộ Refresh Token', async () => {
-      const futureExp = Math.floor(Date.now() / 1000) + 300;
-      await service.logout({
-        id: 7,
-        email: 'user@example.com',
-        fullName: 'Nguyen Van A',
-        role: EUserRole.CUSTOMER,
-        status: EUserStatus.ACTIVE,
-        loyaltyPoints: 0,
-        jti: 'active-jti',
-        tokenExp: futureExp,
-      });
+    const phone = {
+      id: 7,
+      email: 'user@example.com',
+      fullName: 'Nguyen Van A',
+      role: EUserRole.CUSTOMER,
+      status: EUserStatus.ACTIVE,
+      loyaltyPoints: 0,
+      jti: 'active-jti',
+      tokenExp: Math.floor(Date.now() / 1000) + 300,
+    };
 
-      expect(userRepoMock.increment).toHaveBeenCalledWith(
-        { id: 7 },
-        'tokenVersion',
-        1,
-      );
+    it('chỉ kết thúc phiên của thiết bị đang dùng', async () => {
+      jwtServiceMock.verifyAsync.mockResolvedValue({
+        userId: 7,
+        jti: 'this-device',
+        tokenType: 'refresh',
+      });
+      await service.logout(phone, 'cookie-token');
+
       expect(redisServiceMock.blacklistAccessToken).toHaveBeenCalledWith(
         'active-jti',
         expect.any(Number),
       );
-      expect(redisServiceMock.revokeAllUserRefreshTokens).toHaveBeenCalledWith(
+      expect(redisServiceMock.revokeRefreshToken).toHaveBeenCalledWith(
         7,
+        'this-device',
       );
+      expect(userRepoMock.increment).not.toHaveBeenCalled();
+      expect(redisServiceMock.revokeAllUserRefreshTokens).not.toHaveBeenCalled();
+    });
+
+    it('không thu hồi phiên của người khác khi cookie không thuộc tài khoản này', async () => {
+      jwtServiceMock.verifyAsync.mockResolvedValue({
+        userId: 8,
+        jti: 'other-user',
+        tokenType: 'refresh',
+      });
+      await service.logout(phone, 'cookie-token');
+      expect(redisServiceMock.revokeRefreshToken).not.toHaveBeenCalled();
     });
   });
 

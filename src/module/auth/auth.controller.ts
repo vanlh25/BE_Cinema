@@ -11,6 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
+import { CustomException } from '../../core/exceptions/custom.exception';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
@@ -88,8 +89,10 @@ export class AuthController {
       );
       return session.response;
     } catch (error) {
-      // Xóa cookie refreshToken lỗi/hết hạn để trình duyệt không gửi lặp lại
-      this.clearAuthCookies(res);
+      // Chỉ xóa cookie khi phiên thật sự không còn hợp lệ; Redis hay database tạm lỗi thì giữ để thử lại
+      if (error instanceof CustomException && error.getStatus() < 500) {
+        this.clearAuthCookies(res);
+      }
       throw error;
     }
   }
@@ -123,7 +126,11 @@ export class AuthController {
     @Req() req: IAuthenticatedRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ApiResponse<null>> {
-    const result = await this.authService.logout(req.user);
+    const cookies = req.cookies as Record<string, string> | undefined;
+    const result = await this.authService.logout(
+      req.user,
+      cookies?.[REFRESH_TOKEN_COOKIE_NAME],
+    );
     this.clearAuthCookies(res);
     return result;
   }

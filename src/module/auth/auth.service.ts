@@ -32,6 +32,7 @@ export interface IAuthUserResponse {
   phone: string | null;
   status: EUserStatus;
   loyaltyPoints: number;
+  cinemaId: number | null;
 }
 
 export interface IAuthResponse {
@@ -124,6 +125,7 @@ export class AuthService {
         'user.phone',
         'user.status',
         'user.loyaltyPoints',
+        'user.cinemaId',
       ])
       .where('user.email = :email', { email: normalizedEmail })
       .getOne();
@@ -145,17 +147,9 @@ export class AuthService {
       );
     }
 
-    // Bước 4: Ký cặp token mới, lưu phiên Refresh Token lên Redis và ghi nhận thông báo đăng nhập
+    // Bước 4: Ký cặp token mới và lưu phiên Refresh Token lên Redis
     const { accessToken, refreshToken, refreshTtlSeconds } =
       await this.issueTokenPair(user);
-
-    this.eventEmitter.emit('notification.create', {
-      userId: user.id,
-      subject: 'Cảnh báo đăng nhập',
-      content: 'Tài khoản của bạn vừa đăng nhập thành công vào hệ thống.',
-      type: ENotificationType.ACCOUNT,
-      link: '/',
-    });
 
     return {
       response: new ApiResponse(true, 'Đăng nhập thành công', {
@@ -412,6 +406,7 @@ export class AuthService {
         'user.phone',
         'user.status',
         'user.loyaltyPoints',
+        'user.cinemaId',
       ])
       .where('user.id = :id', { id: payload.userId })
       .getOne();
@@ -434,8 +429,9 @@ export class AuthService {
       );
     }
 
-    // Bước 4: Xóa Refresh Token cũ (rotation) và cấp cặp token mới
-    await this.redisService.revokeRefreshToken(user.id, payload.jti);
+    // Bước 4: Cấp cặp token mới; token cũ còn dùng được thêm ít giây vì mạng có thể rớt trước khi
+    // trình duyệt nhận được token mới, hoặc hai tab cùng làm mới phiên một lúc
+    await this.redisService.expireRefreshTokenSoon(user.id, payload.jti);
     const {
       accessToken,
       refreshToken: newRefreshToken,
@@ -597,19 +593,24 @@ export class AuthService {
   }
 
   /**
-   * Đăng xuất: tăng tokenVersion, đưa Access Token hiện tại vào Redis blacklist và xóa mọi Refresh Token.
+   * Đăng xuất đúng thiết bị đang dùng, các thiết bị khác của tài khoản vẫn đăng nhập.
    *
    * @param currentUser Thông tin phiên hiện tại từ JWT
+   * @param refreshToken Refresh Token trong cookie của thiết bị này
    * @returns Phản hồi đăng xuất thành công
    */
-  async logout(currentUser: IAuthenticatedUser): Promise<ApiResponse<null>> {
-    await this.userRepository.increment(
-      { id: currentUser.id },
-      'tokenVersion',
-      1,
+  async logout(
+    currentUser: IAuthenticatedUser,
+    refreshToken?: string,
+  ): Promise<ApiResponse<null>> {
+    await this.blacklistCurrentAccessToken(currentUser);
+    const refreshJti = await this.readOwnRefreshJti(
+      currentUser.id,
+      refreshToken,
     );
-    await this.revokeActiveSession(currentUser);
-
+    if (refreshJti) {
+      await this.redisService.revokeRefreshToken(currentUser.id, refreshJti);
+    }
     return new ApiResponse(true, 'Đăng xuất thành công', null);
   }
 
@@ -685,21 +686,50 @@ export class AuthService {
     return { accessToken, refreshToken, refreshTtlSeconds };
   }
 
+  /** Thu hồi mọi phiên của tài khoản, dùng khi đổi mật khẩu. */
   private async revokeActiveSession(
     currentUser: IAuthenticatedUser,
   ): Promise<void> {
-    if (currentUser.jti) {
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      const remainingSeconds = currentUser.tokenExp
-        ? Math.max(currentUser.tokenExp - nowSeconds, 1)
-        : this.getAccessTtlSeconds();
-      await this.redisService.blacklistAccessToken(
-        currentUser.jti,
-        remainingSeconds,
-      );
-    }
-
+    await this.blacklistCurrentAccessToken(currentUser);
     await this.redisService.revokeAllUserRefreshTokens(currentUser.id);
+  }
+
+  private async blacklistCurrentAccessToken(
+    currentUser: IAuthenticatedUser,
+  ): Promise<void> {
+    if (!currentUser.jti) {
+      return;
+    }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const remainingSeconds = currentUser.tokenExp
+      ? Math.max(currentUser.tokenExp - nowSeconds, 1)
+      : this.getAccessTtlSeconds();
+    await this.redisService.blacklistAccessToken(
+      currentUser.jti,
+      remainingSeconds,
+    );
+  }
+
+  /** SECURITY: chỉ nhận Refresh Token có chữ ký đúng và thuộc chính người đang đăng xuất. */
+  private async readOwnRefreshJti(
+    userId: number,
+    refreshToken: string | undefined,
+  ): Promise<string | null> {
+    if (!refreshToken) {
+      return null;
+    }
+    try {
+      const payload = await this.jwtService.verifyAsync<IJwtPayload>(
+        refreshToken,
+        { secret: this.getRefreshSecret() },
+      );
+      return payload.userId === userId && payload.tokenType === 'refresh'
+        ? payload.jti
+        : null;
+    } catch {
+      // Token hết hạn hoặc sai thì phiên đó cũng không còn dùng được
+      return null;
+    }
   }
 
   private async verifyAndConsumeOtp(
@@ -751,6 +781,7 @@ export class AuthService {
       phone: user.phone ?? null,
       status: user.status,
       loyaltyPoints: user.loyaltyPoints,
+      cinemaId: user.cinemaId ?? null,
     };
   }
 }
