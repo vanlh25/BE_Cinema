@@ -29,6 +29,7 @@ import {
 } from './booking.service';
 import {
   CreateBookingDto,
+  GetBookingsQueryDto,
   HoldSeatsDto,
   ReleaseSeatsDto,
 } from './dto/booking.dto';
@@ -44,9 +45,10 @@ export class BookingController {
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async getAllBookings(
-    @Query() query: PaginationQueryDto,
+    @Req() req: IAuthenticatedRequest,
+    @Query() query: GetBookingsQueryDto,
   ): Promise<ApiResponse<Booking[]>> {
-    return this.bookingService.getAllBookings(query);
+    return this.bookingService.getAllBookings(query, req.user);
   }
 
   @Post('hold-seats')
@@ -89,7 +91,7 @@ export class BookingController {
     @Req() req: IAuthenticatedRequest,
     @Body() dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
-    return this.bookingService.staffHoldSeats(req.user.id, dto);
+    return this.bookingService.staffHoldSeats(req.user, dto);
   }
 
   @Post('staff')
@@ -100,7 +102,7 @@ export class BookingController {
     @Req() req: IAuthenticatedRequest,
     @Body() dto: CreateBookingDto,
   ): Promise<ApiResponse<Booking>> {
-    return this.bookingService.staffCreateBooking(req.user.id, dto);
+    return this.bookingService.staffCreateBooking(req.user, dto);
   }
 
   @Get('showtime/:showtimeId/seats')

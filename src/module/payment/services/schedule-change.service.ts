@@ -7,12 +7,14 @@ import { ENV_VARS } from '../../../constants/env.constants';
 import { ApiResponse } from '../../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../../core/security/jwt/jwt-payload.interface';
+import { canOperateCinema } from '../../../core/security/roles/staff-scope';
 import { Booking } from '../../booking/entities/booking.entity';
 import {
   EBookingSource,
   EBookingStatus,
 } from '../../booking/enums/booking.enum';
 import { MailService } from '../../mails/mail.service';
+import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Ticket } from '../../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../../ticket/enums/ticket.enum';
 import { EUserRole } from '../../users/enums/user.enum';
@@ -120,7 +122,11 @@ export class ScheduleChangeService {
           'Không tìm thấy đơn đặt vé',
         );
       }
-      this.assertCanChoose(booking, currentUser);
+      const showtime = await manager.findOne(Showtime, {
+        where: { id: booking.showtimeId },
+        relations: ['room'],
+      });
+      this.assertCanChoose(booking, currentUser, showtime?.room?.cinemaId);
 
       // Bước 2: Còn lựa chọn đang mở và chưa quá hạn
       const change = await manager.findOne(ScheduleChange, {
@@ -186,11 +192,17 @@ export class ScheduleChangeService {
   }
 
   /** SECURITY: khách chỉ chọn cho đơn của mình; nhân viên chỉ làm thay với đơn bán tại quầy. */
-  private assertCanChoose(booking: Booking, user: IAuthenticatedUser): void {
+  private assertCanChoose(
+    booking: Booking,
+    user: IAuthenticatedUser,
+    cinemaId: number | undefined,
+  ): void {
     const isOwner = booking.userId === user.id;
-    const isCounterStaff =
-      user.role === EUserRole.STAFF && booking.source === EBookingSource.OFFLINE;
-    if (!isOwner && !isCounterStaff && user.role !== EUserRole.ADMIN) {
+    const canActForCustomer =
+      user.role === EUserRole.ADMIN ||
+      (booking.source === EBookingSource.OFFLINE &&
+        canOperateCinema(user, cinemaId));
+    if (!isOwner && !canActForCustomer) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',

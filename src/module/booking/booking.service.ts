@@ -8,9 +8,15 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import {
+  assertCinemaScope,
+  canOperateCinema,
+  getStaffCinemaId,
+} from '../../core/security/roles/staff-scope';
 import { Seat } from '../cinema/entities/seat.entity';
 import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Refund } from '../payment/entities/refund.entity';
 import { ScheduleChange } from '../payment/entities/schedule-change.entity';
@@ -27,6 +33,7 @@ import { EUserRole } from '../users/enums/user.enum';
 import {
   ConcessionItemDto,
   CreateBookingDto,
+  GetBookingsQueryDto,
   HoldSeatsDto,
   ReleaseSeatsDto,
   MAX_SEATS_PER_BOOKING,
@@ -555,6 +562,7 @@ export class BookingService {
         showtimeId: dto.showtimeId,
         promotionId,
         bookingCode,
+        seatLabels: this.formatSeatLabels(seats),
         totalAmount: finalTotalAmount,
         discountAmount: promotionDiscount + pointsDiscountAmount,
         pointsUsed: finalPointsUsed,
@@ -863,11 +871,10 @@ export class BookingService {
 
     const isOwner =
       booking.userId === currentUser.id || booking.staffId === currentUser.id;
-    const isOperator =
-      currentUser.role === EUserRole.ADMIN ||
-      currentUser.role === EUserRole.STAFF;
-
-    if (!isOwner && !isOperator) {
+    if (
+      !isOwner &&
+      !canOperateCinema(currentUser, booking.showtime?.room?.cinemaId)
+    ) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',
@@ -948,35 +955,69 @@ export class BookingService {
     });
   }
 
+  /**
+   * Danh sách đơn có tìm kiếm và lọc. Nhân viên chỉ thấy đơn của rạp mình phụ trách.
+   *
+   * @param query Từ khóa, trạng thái, ngày đặt, rạp và phân trang
+   * @param currentUser Người đang xem, lấy từ JWT
+   */
   async getAllBookings(
-    query: PaginationQueryDto,
+    query: GetBookingsQueryDto,
+    currentUser: IAuthenticatedUser,
   ): Promise<ApiResponse<Booking[]>> {
-    const { page, pageSize } = query;
-    const skip = (page - 1) * pageSize;
+    const { page, pageSize, search, status, date } = query;
+    const cinemaId = getStaffCinemaId(currentUser) ?? query.cinemaId;
 
-    const [bookings, totalItems] = await this.bookingRepository.findAndCount({
-      relations: [
-        'user',
-        'staff',
-        'showtime',
-        'showtime.movie',
-        'showtime.room',
-        'showtime.room.cinema',
-        'seatHolds',
-        'seatHolds.seat',
-        'payment',
-      ],
-      order: { createdAt: 'DESC' },
-      skip,
-      take: pageSize,
-    });
+    const builder = this.bookingRepository
+      .createQueryBuilder('booking')
+      .leftJoinAndSelect('booking.user', 'user')
+      .leftJoinAndSelect('booking.staff', 'staff')
+      .leftJoinAndSelect('booking.showtime', 'showtime')
+      .leftJoinAndSelect('showtime.movie', 'movie')
+      .leftJoinAndSelect('showtime.room', 'room')
+      .leftJoinAndSelect('room.cinema', 'cinema')
+      .leftJoinAndSelect('booking.seatHolds', 'seatHold')
+      .leftJoinAndSelect('seatHold.seat', 'seat')
+      .leftJoinAndSelect('booking.payment', 'payment')
+      .orderBy('booking.createdAt', 'DESC')
+      .addOrderBy('booking.id', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize);
 
-    const totalPages = Math.ceil(totalItems / pageSize);
+    if (cinemaId) {
+      builder.andWhere('room.cinemaId = :cinemaId', { cinemaId });
+    }
+    if (status) {
+      builder.andWhere('booking.status = :status', { status });
+    }
+    if (date) {
+      // Ngày đặt tính theo giờ Việt Nam
+      const day = date.slice(0, 10);
+      builder.andWhere('booking.createdAt BETWEEN :dayStart AND :dayEnd', {
+        dayStart: this.parseDateStartVN(day),
+        dayEnd: this.parseDateEndVN(day),
+      });
+    }
+    if (search) {
+      // Thoát ký tự đại diện để % và _ được tìm như chữ thường
+      const keyword = `%${search.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+      builder.andWhere(
+        '(booking.bookingCode ILIKE :keyword OR user.email ILIKE :keyword OR user.phone ILIKE :keyword)',
+        { keyword },
+      );
+    }
+
+    const [bookings, totalItems] = await builder.getManyAndCount();
     return new ApiResponse(
       true,
       'Lấy danh sách đặt vé thành công',
       bookings,
-      { page, pageSize, totalItems, totalPages },
+      {
+        page,
+        pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / pageSize),
+      },
     );
   }
 
@@ -1345,18 +1386,39 @@ export class BookingService {
   // ─── STAFF POS WRAPPERS ───────────────────────────────────────────────
 
   async staffHoldSeats(
-    staffId: number,
+    staff: IAuthenticatedUser,
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
-    return this.holdSeats(staffId, dto);
+    await this.assertStaffShowtime(staff, dto.showtimeId);
+    return this.holdSeats(staff.id, dto);
   }
 
   async staffCreateBooking(
-    staffId: number,
+    staff: IAuthenticatedUser,
     dto: CreateBookingDto,
   ): Promise<ApiResponse<Booking>> {
     const customerId = dto.customerId ?? null;
-    return this.createBooking(customerId, dto, staffId);
+    await this.assertStaffShowtime(staff, dto.showtimeId);
+    return this.createBooking(customerId, dto, staff.id);
+  }
+
+  /** SECURITY: nhân viên chỉ bán vé cho suất chiếu của rạp mình. */
+  private async assertStaffShowtime(
+    staff: IAuthenticatedUser,
+    showtimeId: number,
+  ): Promise<void> {
+    const showtime = await this.showtimeRepository.findOne({
+      where: { id: showtimeId },
+      relations: ['room'],
+    });
+    if (!showtime) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'SHOWTIME_NOT_FOUND',
+        'Không tìm thấy suất chiếu',
+      );
+    }
+    assertCinemaScope(staff, showtime.room?.cinemaId);
   }
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
@@ -1364,7 +1426,7 @@ export class BookingService {
   private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
-      relations: ['room', 'room.cinema'],
+      relations: ['room', 'room.cinema', 'movie'],
     });
     if (!showtime) {
       throw new CustomException(
@@ -1390,6 +1452,14 @@ export class BookingService {
         HttpStatus.BAD_REQUEST,
         'SHOWTIME_ALREADY_STARTED',
         'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
+      );
+    }
+
+    if (showtime.movie?.status === EMovieStatus.STOPPED) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'MOVIE_STOPPED',
+        'Phim đã ngừng chiếu nên không thể đặt vé',
       );
     }
 
@@ -1896,6 +1966,14 @@ export class BookingService {
       return dateValue.slice(0, 10);
     }
     return dateValue.toISOString().slice(0, 10);
+  }
+
+  /** Tên ghế theo thứ tự hàng rồi số, ví dụ "A2, A10". */
+  private formatSeatLabels(seats: Seat[]): string {
+    return [...seats]
+      .sort((a, b) => a.row.localeCompare(b.row) || a.number - b.number)
+      .map((seat) => seat.label || `${seat.row}${seat.number}`)
+      .join(', ');
   }
 
   private generateBookingCode(): string {

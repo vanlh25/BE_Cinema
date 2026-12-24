@@ -8,6 +8,11 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import {
+  assertCinemaScope,
+  canOperateCinema,
+  getStaffCinemaId,
+} from '../../core/security/roles/staff-scope';
 import { Booking } from '../booking/entities/booking.entity';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import { EBookingStatus, ESeatHoldStatus } from '../booking/enums/booking.enum';
@@ -461,6 +466,7 @@ export class TicketService {
   ): Promise<ApiResponse<Ticket[]>> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId },
+      relations: ['showtime', 'showtime.room'],
     });
     if (!booking) {
       throw new CustomException(
@@ -470,7 +476,11 @@ export class TicketService {
       );
     }
 
-    this.assertCanAccessBooking(booking, currentUser);
+    this.assertCanAccessBooking(
+      booking,
+      currentUser,
+      booking.showtime?.room?.cinemaId,
+    );
 
     const tickets = await this.ticketRepository.find({
       where: { bookingId },
@@ -505,19 +515,27 @@ export class TicketService {
       );
     }
 
-    this.assertCanAccessBooking(ticket.booking, currentUser);
+    this.assertCanAccessBooking(
+      ticket.booking,
+      currentUser,
+      ticket.showtime?.room?.cinemaId,
+    );
     return new ApiResponse(true, 'Lấy chi tiết vé thành công', ticket);
   }
 
   /**
    * Tra cứu nhanh thông tin vé theo mã QR (TKT-...) hoặc theo mã đơn đặt vé (BK-...) cho Staff/Admin.
    */
-  async lookupByCode(code: string): Promise<ApiResponse<ITicketLookupResponse>> {
+  async lookupByCode(
+    code: string,
+    staff: IAuthenticatedUser,
+  ): Promise<ApiResponse<ITicketLookupResponse>> {
     const normalizedCode = code.trim();
 
     if (normalizedCode.toUpperCase().startsWith('BK')) {
       const booking = await this.bookingRepository.findOne({
         where: { bookingCode: normalizedCode },
+        relations: ['showtime', 'showtime.room'],
       });
       if (!booking) {
         throw new CustomException(
@@ -526,6 +544,7 @@ export class TicketService {
           'Không tìm thấy đơn đặt vé với mã này',
         );
       }
+      assertCinemaScope(staff, booking.showtime?.room?.cinemaId);
 
       const tickets = await this.ticketRepository.find({
         where: { bookingId: booking.id },
@@ -553,6 +572,7 @@ export class TicketService {
         'Không tìm thấy vé với mã QR này',
       );
     }
+    assertCinemaScope(staff, ticket.showtime?.room?.cinemaId);
 
     return new ApiResponse(true, 'Tra cứu thông tin vé thành công', {
       lookupType: 'TICKET',
@@ -568,9 +588,11 @@ export class TicketService {
    */
   async getCheckInHistory(
     query: GetCheckInHistoryQueryDto,
+    staff: IAuthenticatedUser,
   ): Promise<ApiResponse<ICheckInHistoryResponse>> {
-    const { page, pageSize, showtimeId, cinemaId, bookingCode, isCheckedIn } =
-      query;
+    const { page, pageSize, showtimeId, bookingCode, isCheckedIn } = query;
+    // Nhân viên luôn bị giới hạn ở rạp mình, kể cả khi tự đổi tham số trên địa chỉ
+    const cinemaId = getStaffCinemaId(staff) ?? query.cinemaId;
     const skip = (page - 1) * pageSize;
 
     // Xây dựng điều kiện nền chung (chưa lọc theo isCheckedIn) để tính thống kê tổng chính xác
@@ -749,14 +771,11 @@ export class TicketService {
   private assertCanAccessBooking(
     booking: Booking,
     currentUser: IAuthenticatedUser,
+    cinemaId: number | undefined,
   ): void {
     const isOwner =
       booking.userId === currentUser.id || booking.staffId === currentUser.id;
-    const isOperator =
-      currentUser.role === EUserRole.ADMIN ||
-      currentUser.role === EUserRole.STAFF;
-
-    if (!isOwner && !isOperator) {
+    if (!isOwner && !canOperateCinema(currentUser, cinemaId)) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',

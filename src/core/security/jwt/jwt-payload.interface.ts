@@ -19,6 +19,8 @@ export interface IAuthenticatedUser {
   role: EUserRole;
   status: EUserStatus;
   loyaltyPoints: number;
+  // Rạp nhân viên phụ trách, chỉ có ý nghĩa với vai trò STAFF
+  cinemaId?: number | null;
   jti?: string;
   tokenExp?: number;
 }

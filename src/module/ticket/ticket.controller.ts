@@ -117,9 +117,10 @@ export class TicketController {
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async lookupByCode(
+    @Req() req: IAuthenticatedRequest,
     @Param('code') code: string,
   ): Promise<ApiResponse<ITicketLookupResponse>> {
-    return this.ticketService.lookupByCode(code);
+    return this.ticketService.lookupByCode(code, req.user);
   }
 
   @Get('checkins')
@@ -127,9 +128,10 @@ export class TicketController {
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
   async getCheckInHistory(
+    @Req() req: IAuthenticatedRequest,
     @Query() query: GetCheckInHistoryQueryDto,
   ): Promise<ApiResponse<ICheckInHistoryResponse>> {
-    return this.ticketService.getCheckInHistory(query);
+    return this.ticketService.getCheckInHistory(query, req.user);
   }
 
   @Post(':qrCode/checkin')
