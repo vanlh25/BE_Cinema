@@ -23,6 +23,7 @@ import { EUserRole } from '../users/enums/user.enum';
 import {
   BookingService,
   IActiveSeatHoldResponse,
+  IBookingQuote,
   IHoldSeatsResponse,
   IShowtimeSeatsResponse,
   IUpdateConcessionsResponse,
@@ -81,6 +82,17 @@ export class BookingController {
     @Body() dto: CreateBookingDto,
   ): Promise<ApiResponse<Booking>> {
     return this.bookingService.createBooking(req.user.id, dto);
+  }
+
+  @Post('quote')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async quoteBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: CreateBookingDto,
+  ): Promise<ApiResponse<IBookingQuote>> {
+    return this.bookingService.quoteBooking(req.user.id, dto);
   }
 
   @Post('staff/hold-seats')

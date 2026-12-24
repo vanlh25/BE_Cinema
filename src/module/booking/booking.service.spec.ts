@@ -64,6 +64,7 @@ describe('BookingService', () => {
     manager: {
       findOne: jest.Mock;
       find: jest.Mock;
+      count: jest.Mock;
       create: jest.Mock;
       save: jest.Mock;
       update: jest.Mock;
@@ -72,6 +73,7 @@ describe('BookingService', () => {
     };
   };
   let dataSourceMock: {
+    manager: unknown;
     createQueryRunner: jest.Mock;
     transaction: jest.Mock;
   };
@@ -135,6 +137,7 @@ describe('BookingService', () => {
       manager: {
         findOne: jest.fn(),
         find: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn((_entity: unknown, data: unknown) => data),
         save: jest.fn((_entity: unknown, data: unknown) =>
           Promise.resolve({ id: 500, ...(data as object) }),
@@ -146,6 +149,7 @@ describe('BookingService', () => {
     };
 
     dataSourceMock = {
+      manager: queryRunnerMock.manager,
       createQueryRunner: jest.fn().mockReturnValue(queryRunnerMock),
       transaction: jest.fn(async (cb: (manager: unknown) => Promise<void>) =>
         cb(queryRunnerMock.manager),
@@ -285,6 +289,102 @@ describe('BookingService', () => {
       }
 
       expect(redisServiceMock.holdSeatsAtomic).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('quoteBooking', () => {
+    const order = { showtimeId: 1, seatIds: [101] };
+    const promotion = {
+      id: 4,
+      code: 'GIAM',
+      isActive: true,
+      startDate: new Date(Date.now() - 24 * 60 * 60 * 1000),
+      endDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      movieId: null,
+      maxUsage: null,
+      usedCount: 0,
+      discountType: 'PERCENTAGE',
+      discountValue: 10,
+    };
+
+    beforeEach(() => {
+      redisServiceMock.getSeatHolders.mockResolvedValue(
+        new Map([[101, customerUser.id]]),
+      );
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        movieId: 3,
+        status: EShowtimeStatus.SCHEDULED,
+        publicStartTime: new Date(Date.now() + 60 * 60 * 1000),
+        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
+      });
+      seatRepo.find.mockResolvedValue([
+        {
+          id: 101,
+          row: 'A',
+          number: 1,
+          roomId: 2,
+          status: ESeatStatus.EMPTY,
+          room: { roomType: ERoomType.STANDARD },
+        },
+      ]);
+      ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
+    });
+
+    const usePromotion = (value: object) =>
+      queryRunnerMock.manager.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(entity === Promotion ? value : { id: customerUser.id }),
+      );
+
+    it('trả tổng tiền sau giảm mà không ghi hay khóa dữ liệu nào', async () => {
+      usePromotion(promotion);
+      const { data } = await service.quoteBooking(customerUser.id, {
+        ...order,
+        promotionCode: 'GIAM',
+      });
+
+      expect(data).toMatchObject({
+        ticketTotal: 80000,
+        promotionDiscount: 8000,
+        totalAmount: 72000,
+      });
+      expect(dataSourceMock.createQueryRunner).not.toHaveBeenCalled();
+      expect(queryRunnerMock.manager.createQueryBuilder).not.toHaveBeenCalled();
+      expect(queryRunnerMock.manager.save).not.toHaveBeenCalled();
+    });
+
+    it('báo hết lượt mã ngay ở bước xem trước', async () => {
+      usePromotion({ ...promotion, maxUsage: 5, usedCount: 5 });
+      await expect(
+        service.quoteBooking(customerUser.id, {
+          ...order,
+          promotionCode: 'GIAM',
+        }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'PROMOTION_EXHAUSTED' } },
+      });
+    });
+
+    it('không báo giảm nhiều hơn giá trị đơn', async () => {
+      usePromotion({
+        ...promotion,
+        discountType: 'FIXED_AMOUNT',
+        discountValue: 500000,
+      });
+      const { data } = await service.quoteBooking(customerUser.id, {
+        ...order,
+        promotionCode: 'GIAM',
+      });
+      expect(data).toMatchObject({ promotionDiscount: 80000, totalAmount: 0 });
+    });
+
+    it('từ chối khi ghế đang do người khác giữ', async () => {
+      redisServiceMock.getSeatHolders.mockResolvedValue(new Map([[101, 99]]));
+      await expect(
+        service.quoteBooking(customerUser.id, order),
+      ).rejects.toThrow(CustomException);
+      expect(dataSourceMock.createQueryRunner).not.toHaveBeenCalled();
     });
   });
 
