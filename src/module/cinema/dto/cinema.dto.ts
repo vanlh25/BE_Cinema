@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsEmail,
   IsBoolean,
@@ -11,6 +12,9 @@ import {
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { ECinemaStatus } from '../enums/cinema.enum';
 
+const trimText = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
 export class CreateCinemaDto {
   @IsString()
   @IsNotEmpty()
@@ -21,6 +25,12 @@ export class CreateCinemaDto {
   @IsNotEmpty()
   @MaxLength(255)
   address: string;
+
+  @Transform(trimText)
+  @IsString()
+  @IsNotEmpty({ message: 'Vui lòng nhập tỉnh hoặc thành phố' })
+  @MaxLength(60)
+  city: string;
 
   @IsString()
   @IsOptional()
@@ -48,6 +58,13 @@ export class UpdateCinemaDto {
   @MaxLength(255)
   address?: string;
 
+  @Transform(trimText)
+  @IsString()
+  @IsNotEmpty({ message: 'Vui lòng nhập tỉnh hoặc thành phố' })
+  @IsOptional()
+  @MaxLength(60)
+  city?: string;
+
   @IsString()
   @IsOptional()
   @Matches(/^\+?[0-9]{8,15}$/, { message: 'Số điện thoại không hợp lệ' })
@@ -69,6 +86,12 @@ export class UpdateCinemaDto {
 }
 
 export class GetCinemasQueryDto extends PaginationQueryDto {
+  // Khớp đúng tên tỉnh thành trong danh sách /cinemas/cities
+  @IsString()
+  @IsOptional()
+  @MaxLength(60)
+  city?: string;
+
   @IsString()
   @IsOptional()
   @MaxLength(120)

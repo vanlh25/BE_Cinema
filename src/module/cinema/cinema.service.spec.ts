@@ -2,6 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
+import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { RedisService } from '../redis/redis.service';
 import { ShowtimeImpactService } from '../showtime/showtime-impact.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
@@ -73,6 +74,7 @@ describe('CinemaService - updateSeatStatus', () => {
         { provide: getDataSourceToken(), useValue: {} },
         { provide: RedisService, useValue: { del: jest.fn() } },
         { provide: ShowtimeImpactService, useValue: impactMock },
+        { provide: CloudinaryService, useValue: {} },
       ],
     }).compile();
 

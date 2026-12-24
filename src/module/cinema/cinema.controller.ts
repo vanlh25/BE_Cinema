@@ -11,8 +11,12 @@ import {
   Post,
   Put,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { imageUploadOptions } from '../../core/common/upload/image-upload.options';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';
@@ -125,6 +129,24 @@ export class CinemaController {
     @Body() dto: CreateRoomDto,
   ): Promise<ApiResponse<Room>> {
     return this.cinemaService.createRoom(cinemaId, dto);
+  }
+
+  @Get('cities')
+  @HttpCode(HttpStatus.OK)
+  async getCities(): Promise<ApiResponse<string[]>> {
+    return this.cinemaService.getCities();
+  }
+
+  @Post(':id/image')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @UseInterceptors(FileInterceptor('image', imageUploadOptions))
+  @HttpCode(HttpStatus.OK)
+  async updateCinemaImage(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() image?: Express.Multer.File,
+  ): Promise<ApiResponse<Cinema>> {
+    return this.cinemaService.updateCinemaImage(id, image);
   }
 
   @Get(':cinemaId/rooms')
