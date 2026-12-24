@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  OneToMany,
+  JoinColumn,
+  Index,
+} from 'typeorm';
 import { EDiscountType } from '../enums/promotion.enum';
 import { Movie } from '../../movie/entities/movie.entity';
 import { Booking } from '../../booking/entities/booking.entity';
@@ -40,6 +48,22 @@ export class Promotion {
   @Column({ default: true })
   isActive: boolean;
 
+  // Tổng vé và bắp nước tối thiểu để dùng được mã
+  @Column({ type: 'int', nullable: true })
+  minOrderAmount: number | null;
+
+  // Trần tiền giảm của mã theo phần trăm
+  @Column({ type: 'int', nullable: true })
+  maxDiscountAmount: number | null;
+
+  // Thứ của suất chiếu, 1 là thứ Hai và 7 là Chủ nhật; trống là mọi ngày
+  @Column({ type: 'int', array: true, nullable: true })
+  weekdays: number[] | null;
+
+  // Các rạp áp dụng; trống là mọi rạp
+  @Column({ type: 'int', array: true, nullable: true })
+  cinemaIds: number[] | null;
+
   @ManyToOne(() => Movie, (movie) => movie.promotions, { nullable: true })
   @JoinColumn({ name: 'movieId' })
   movie: Movie;
@@ -47,4 +71,3 @@ export class Promotion {
   @OneToMany(() => Booking, (booking) => booking.promotion)
   bookings: Booking[];
 }
-

@@ -10,15 +10,27 @@ import { CustomException } from '../../core/exceptions/custom.exception';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
 import { RedisService } from '../redis/redis.service';
+import { Cinema } from '../cinema/entities/cinema.entity';
+import { Showtime } from '../showtime/entities/showtime.entity';
 import {
   CheckPromotionDto,
   CreatePromotionDto,
+  PromotionConditionsDto,
   UpdatePromotionDto,
 } from './dto/promotion.dto';
 import { Promotion } from './entities/promotion.entity';
 import { EDiscountType } from './enums/promotion.enum';
+import {
+  assertPromotionFitsShowtime,
+  assertPromotionMinOrder,
+} from './utils/promotion-rules';
 
-export interface ICheckedPromotionResponse {
+type PromotionConditions = Pick<
+  Promotion,
+  'minOrderAmount' | 'maxDiscountAmount' | 'weekdays' | 'cinemaIds'
+>;
+
+export interface ICheckedPromotionResponse extends PromotionConditions {
   id: number;
   code: string;
   discountType: EDiscountType;
@@ -33,7 +45,9 @@ export interface IPublicPromotionMovie {
   posterUrl: string | null;
 }
 
-export interface IPublicPromotionResponse {
+export interface IPublicPromotionResponse extends PromotionConditions {
+  // Tên các rạp áp dụng, rỗng khi dùng được ở mọi rạp
+  cinemaNames: string[];
   id: number;
   code: string;
   description: string | null;
@@ -83,8 +97,11 @@ export class PromotionService {
       await this.assertMovieExists(dto.movieId);
     }
 
+    const conditions = await this.resolveConditions(dto.discountType, dto);
+
     const promotion = this.promotionRepository.create({
       ...dto,
+      ...conditions,
       code: normalizedCode,
       isActive: dto.isActive ?? true,
       usedCount: 0,
@@ -153,7 +170,12 @@ export class PromotionService {
       .getManyAndCount();
 
     const totalPages = Math.ceil(totalItems / pageSize);
+    const cinemaNameById = await this.loadCinemaNames(promotions);
     const publicItems: IPublicPromotionResponse[] = promotions.map((item) => ({
+      ...this.pickConditions(item),
+      cinemaNames: (item.cinemaIds ?? []).flatMap(
+        (cinemaId) => cinemaNameById.get(cinemaId) ?? [],
+      ),
       id: item.id,
       code: item.code,
       description: item.description ?? null,
@@ -258,6 +280,16 @@ export class PromotionService {
       promotion.maxUsage = dto.maxUsage ?? (null as unknown as number);
     }
     if (dto.isActive !== undefined) promotion.isActive = dto.isActive;
+    // Điều kiện không gửi lên thì giữ nguyên, gửi null hoặc mảng rỗng thì gỡ bỏ
+    Object.assign(
+      promotion,
+      await this.resolveConditions(nextType, {
+        ...this.pickConditions(promotion),
+        ...Object.fromEntries(
+          Object.entries(dto).filter(([, value]) => value !== undefined),
+        ),
+      }),
+    );
 
     const updated = await this.promotionRepository.save(promotion);
     await this.invalidateHomeCache();
@@ -353,6 +385,27 @@ export class PromotionService {
       );
     }
 
+    if (dto.showtimeId) {
+      const showtime = await this.promotionRepository.manager.findOne(
+        Showtime,
+        { where: { id: dto.showtimeId }, relations: ['room'] },
+      );
+      if (!showtime?.room) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'SHOWTIME_NOT_FOUND',
+          'Không tìm thấy suất chiếu',
+        );
+      }
+      assertPromotionFitsShowtime(promotion, {
+        startTime: new Date(showtime.publicStartTime),
+        cinemaId: showtime.room.cinemaId,
+      });
+    }
+    if (dto.orderAmount !== undefined) {
+      assertPromotionMinOrder(promotion, dto.orderAmount);
+    }
+
     // Mỗi tài khoản chỉ dùng một mã một lần; báo ngay khi kiểm tra thay vì đợi tạo đơn
     if (
       userId &&
@@ -378,7 +431,69 @@ export class PromotionService {
       discountValue: promotion.discountValue,
       description: promotion.description,
       movieId: promotion.movieId ?? null,
+      ...this.pickConditions(promotion),
     });
+  }
+
+  /**
+   * Chuẩn hóa điều kiện trước khi lưu: danh sách rỗng coi như không giới hạn,
+   * và mã giảm số tiền cố định không có mức giảm tối đa.
+   *
+   * @throws CustomException (400) Khi có rạp không tồn tại
+   */
+  private async resolveConditions(
+    discountType: EDiscountType,
+    dto: PromotionConditionsDto,
+  ): Promise<PromotionConditions> {
+    const cinemaIds = dto.cinemaIds?.length ? dto.cinemaIds : null;
+    if (cinemaIds) {
+      const found = await this.promotionRepository.manager.count(Cinema, {
+        where: { id: In(cinemaIds) },
+      });
+      if (found !== cinemaIds.length) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'CINEMA_NOT_FOUND',
+          'Có rạp áp dụng không tồn tại',
+        );
+      }
+    }
+    return {
+      minOrderAmount: dto.minOrderAmount ?? null,
+      maxDiscountAmount:
+        discountType === EDiscountType.PERCENTAGE
+          ? (dto.maxDiscountAmount ?? null)
+          : null,
+      weekdays: dto.weekdays?.length
+        ? [...dto.weekdays].sort((a, b) => a - b)
+        : null,
+      cinemaIds,
+    };
+  }
+
+  private pickConditions(promotion: Promotion): PromotionConditions {
+    return {
+      minOrderAmount: promotion.minOrderAmount ?? null,
+      maxDiscountAmount: promotion.maxDiscountAmount ?? null,
+      weekdays: promotion.weekdays ?? null,
+      cinemaIds: promotion.cinemaIds ?? null,
+    };
+  }
+
+  private async loadCinemaNames(
+    promotions: Promotion[],
+  ): Promise<Map<number, string>> {
+    const cinemaIds = [
+      ...new Set(promotions.flatMap((item) => item.cinemaIds ?? [])),
+    ];
+    if (cinemaIds.length === 0) {
+      return new Map();
+    }
+    const cinemas = await this.promotionRepository.manager.find(Cinema, {
+      where: { id: In(cinemaIds) },
+      select: ['id', 'name'],
+    });
+    return new Map(cinemas.map((cinema) => [cinema.id, cinema.name]));
   }
 
   private validateDiscountRules(type: EDiscountType, value: number): void {
