@@ -1,31 +1,22 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { randomUUID } from 'crypto';
-import { DataSource, In, LessThan, Repository } from 'typeorm';
+import { randomBytes, randomUUID } from 'crypto';
+import { DataSource, EntityManager, Not, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Booking } from '../booking/entities/booking.entity';
-import { SeatHold } from '../booking/entities/seat-hold.entity';
 import {
   EBookingSource,
   EBookingStatus,
   ESeatHoldStatus,
 } from '../booking/enums/booking.enum';
-import { SeatGateway } from '../booking/seat.gateway';
 import { ERoomType } from '../cinema/enums/cinema.enum';
-import { MailService } from '../mails/mail.service';
-import { ENotificationType } from '../notification/enums/notification.enum';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
 import { RedisService } from '../redis/redis.service';
-import { Ticket } from '../ticket/entities/ticket.entity';
-import { TicketService } from '../ticket/ticket.service';
-import { User } from '../users/entities/user.entity';
 import { EUserRole } from '../users/enums/user.enum';
-import { LOYALTY_EARN_RATE } from './constants/loyalty.constants';
 import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
+import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { Payment } from './entities/payment.entity';
 import {
   EPaymentChannel,
@@ -33,10 +24,10 @@ import {
   EPaymentStatus,
 } from './enums/payment.enum';
 import { IMoMoIpnPayload, MomoService } from './services/momo.service';
+import { PaymentReconcileService } from './services/payment-reconcile.service';
+import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
-import { RefundService } from './services/refund.service';
 import { VnpayQueryParams, VnpayService } from './services/vnpay.service';
-import { restoreBookingResources } from './utils/restore-booking-resources';
 
 export interface IPrepareCheckoutResponse {
   bookingId: number;
@@ -85,6 +76,9 @@ export interface IPaymentStatusResponse {
   bookingId: number;
   bookingCode: string;
   status: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  isLastAttemptFailed: boolean;
+  hasPendingRefund: boolean;
+  expiredAt?: Date;
   paymentMethod?: EPaymentMethod;
   transactionCode?: string;
   paymentDate?: Date;
@@ -95,31 +89,37 @@ export interface IVnpayIpnResponse {
   Message: string;
 }
 
-const EXPIRE_CRON_LOCK_KEY = 'cron:expire-overdue-bookings';
-const EXPIRE_CRON_LOCK_TTL_SECONDS = 50;
+interface IPaymentAttempt {
+  bookingId: number;
+  method: EPaymentMethod;
+  amount: number;
+  gatewayOrderCode: string;
+  gatewayCreatedAt: Date;
+  payUrl: string;
+  gatewayOrderId?: string;
+}
+
+// Đủ dài cho một lượt hỏi cổng cũ và tạo link PayPal (hai lệnh, mỗi lệnh tối đa 15 giây)
+const CHECKOUT_LOCK_TTL_SECONDS = 45;
+const ATTEMPT_SUFFIX_BYTES = 3;
 
 @Injectable()
 export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
 
   constructor(
-    private readonly refundService: RefundService,
-    @InjectRepository(Payment)
-    private readonly paymentRepository: Repository<Payment>,
+    @InjectRepository(PaymentTransaction)
+    private readonly transactionRepository: Repository<PaymentTransaction>,
     @InjectRepository(Booking)
     private readonly bookingRepository: Repository<Booking>,
-    @InjectRepository(SeatHold)
-    private readonly seatHoldRepository: Repository<SeatHold>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    private readonly settlementService: PaymentSettlementService,
+    private readonly reconcileService: PaymentReconcileService,
     private readonly momoService: MomoService,
     private readonly vnpayService: VnpayService,
     private readonly paypalService: PaypalService,
-    private readonly ticketService: TicketService,
     private readonly redisService: RedisService,
-    private readonly seatGateway: SeatGateway,
-    private readonly eventEmitter: EventEmitter2,
-    private readonly mailService: MailService,
   ) {}
 
   // ─── PREPARE CHECKOUT ─────────────────────────────────────────────────
@@ -273,11 +273,12 @@ export class PaymentService {
         booking.source === EBookingSource.OFFLINE
           ? EPaymentChannel.COUNTER
           : EPaymentChannel.ONLINE;
-      await this.confirmPaymentSuccess(
+      await this.settlementService.confirmDirectPayment(
         booking.id,
         dto.method,
         `FREE-${Date.now()}`,
         channel,
+        booking.totalAmount,
       );
       return new ApiResponse(true, 'Xác nhận đơn miễn phí thành công', {
         bookingId: booking.id,
@@ -299,11 +300,12 @@ export class PaymentService {
         );
       }
 
-      await this.confirmPaymentSuccess(
+      await this.settlementService.confirmDirectPayment(
         booking.id,
         EPaymentMethod.CASH,
         `CASH-${Date.now()}`,
         EPaymentChannel.COUNTER,
+        booking.totalAmount,
       );
       return new ApiResponse(true, 'Thanh toán tiền mặt thành công', {
         bookingId: booking.id,
@@ -312,46 +314,191 @@ export class PaymentService {
       });
     }
 
-    // Chỉ tái sử dụng payUrl cũ nếu cùng phương thức thanh toán VÀ tổng tiền không thay đổi
-    if (
-      booking.payment?.payUrl &&
-      booking.payment.status === EPaymentStatus.PENDING_PAYMENT &&
-      booking.payment.method === dto.method &&
-      booking.payment.amount === booking.totalAmount
-    ) {
-      return new ApiResponse(true, 'Trả về link thanh toán đã tạo', {
+    return this.openGatewayExclusively(booking, dto.method, ipAddr);
+  }
+
+  /** Bấm thanh toán hai lần liền nhau không được tạo ra hai link cùng trả được tiền. */
+  private async openGatewayExclusively(
+    booking: Booking,
+    method: EPaymentMethod,
+    ipAddr: string,
+  ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
+    const lockKey = `checkout:${booking.id}`;
+    const lockToken = randomUUID();
+    const hasLock = await this.redisService.acquireLock(
+      lockKey,
+      lockToken,
+      CHECKOUT_LOCK_TTL_SECONDS,
+    );
+    if (!hasLock) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'PAYMENT_IN_PROGRESS',
+        'Yêu cầu thanh toán trước đang được xử lý, vui lòng đợi vài giây',
+      );
+    }
+    try {
+      return await this.openGateway(booking, method, ipAddr);
+    } finally {
+      await this.redisService.releaseLock(lockKey, lockToken);
+    }
+  }
+
+  private async openGateway(
+    booking: Booking,
+    method: EPaymentMethod,
+    ipAddr: string,
+  ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
+    // Bước 1: Khách có thể đã trả xong ở lần trước mà hệ thống chưa biết, hỏi cổng để không thu hai lần
+    await this.reconcileService.checkBooking(booking.id);
+    const current = await this.bookingRepository.findOne({
+      where: { id: booking.id },
+    });
+    if (current?.status === EBookingStatus.PAID) {
+      return new ApiResponse(true, 'Đơn đã được thanh toán', {
         bookingId: booking.id,
-        payUrl: booking.payment.payUrl,
-        paymentRequired: true,
+        payUrl: '',
+        paymentRequired: false,
       });
     }
 
-    let payUrl = '';
-    let gatewayOrderId: string | undefined;
+    // Bước 2: Dùng lại link còn hiệu lực cùng cổng và cùng số tiền.
+    // VNPay từ chối mở lại một mã giao dịch nên luôn phải tạo link mới
+    if (method !== EPaymentMethod.VNPAY) {
+      const reusable = await this.transactionRepository.findOne({
+        where: {
+          bookingId: booking.id,
+          method,
+          amount: booking.totalAmount,
+          status: EPaymentStatus.PENDING_PAYMENT,
+        },
+        order: { id: 'DESC' },
+      });
+      if (reusable?.payUrl) {
+        // Quay lại link cũ sau khi cổng khác báo hỏng: đơn phải trở về trạng thái đang chờ trả
+        await this.dataSource.transaction((manager) =>
+          this.saveSummary(manager, reusable),
+        );
+        return new ApiResponse(true, 'Trả về link thanh toán đã tạo', {
+          bookingId: booking.id,
+          payUrl: reusable.payUrl,
+          paymentRequired: true,
+        });
+      }
+    }
 
-    switch (dto.method) {
-      case EPaymentMethod.MOMO:
-        payUrl = await this.momoService.buildPaymentUrl(
-          booking.bookingCode,
-          booking.totalAmount,
+    // Bước 3: Tạo link với mã riêng cho lần này
+    const attempt = await this.requestPaymentLink(booking, method, ipAddr);
+
+    // Bước 4: Lưu lần thanh toán và cập nhật phần tổng hợp của đơn
+    await this.dataSource.transaction(async (manager) => {
+      const locked = await manager.findOne(Booking, {
+        where: { id: booking.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      // Đơn bị hủy hoặc đổi bắp nước trong lúc chờ cổng: bỏ link này, khách chưa thấy nó
+      if (
+        locked?.status !== EBookingStatus.PENDING ||
+        locked.totalAmount !== attempt.amount
+      ) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'BOOKING_CHANGED',
+          'Đơn vừa thay đổi, vui lòng tải lại đơn trước khi thanh toán',
         );
-        break;
-      case EPaymentMethod.VNPAY:
-        payUrl = this.vnpayService.buildPaymentUrl(
-        booking.bookingCode,
-        booking.totalAmount,
-        ipAddr,
-        booking.expiredAt,
+      }
+      await manager.save(
+        PaymentTransaction,
+        manager.create(PaymentTransaction, attempt),
       );
-        break;
+      await this.saveSummary(manager, attempt);
+    });
+
+    return new ApiResponse(true, 'Tạo link thanh toán thành công', {
+      bookingId: booking.id,
+      payUrl: attempt.payUrl,
+      paymentRequired: true,
+    });
+  }
+
+  /** Ghi vào phần thanh toán tổng hợp link mà khách đang dùng. */
+  private async saveSummary(
+    manager: EntityManager,
+    attempt: Pick<
+      PaymentTransaction,
+      'bookingId' | 'method' | 'amount' | 'payUrl'
+    > & { gatewayOrderId?: string | null },
+  ): Promise<void> {
+    const summary = {
+      method: attempt.method,
+      channel: EPaymentChannel.ONLINE,
+      amount: attempt.amount,
+      status: EPaymentStatus.PENDING_PAYMENT,
+      payUrl: attempt.payUrl ?? '',
+      gatewayOrderId: attempt.gatewayOrderId ?? '',
+    };
+    const existing = await manager.findOne(Payment, {
+      where: { bookingId: attempt.bookingId },
+    });
+    if (!existing) {
+      await manager.save(
+        Payment,
+        manager.create(Payment, { ...summary, bookingId: attempt.bookingId }),
+      );
+      return;
+    }
+    // Đơn vừa được xác nhận trả tiền thì không được kéo ngược về đang chờ
+    await manager.update(
+      Payment,
+      { id: existing.id, status: Not(EPaymentStatus.SUCCESS) },
+      summary,
+    );
+  }
+
+  /** Gọi cổng tương ứng để tạo link, mỗi lần gọi dùng một mã giao dịch mới. */
+  private async requestPaymentLink(
+    booking: Booking,
+    method: EPaymentMethod,
+    ipAddr: string,
+  ): Promise<IPaymentAttempt> {
+    const attempt = {
+      bookingId: booking.id,
+      method,
+      amount: booking.totalAmount,
+      gatewayOrderCode: `${booking.bookingCode}-${randomBytes(ATTEMPT_SUFFIX_BYTES).toString('hex').toUpperCase()}`,
+      gatewayCreatedAt: new Date(),
+    };
+    switch (method) {
+      case EPaymentMethod.MOMO:
+        return {
+          ...attempt,
+          payUrl: await this.momoService.buildPaymentUrl(
+            attempt.gatewayOrderCode,
+            attempt.amount,
+            booking.expiredAt,
+          ),
+        };
+      case EPaymentMethod.VNPAY:
+        return {
+          ...attempt,
+          payUrl: this.vnpayService.buildPaymentUrl(
+            attempt.gatewayOrderCode,
+            attempt.amount,
+            ipAddr,
+            booking.expiredAt,
+            attempt.gatewayCreatedAt,
+          ),
+        };
       case EPaymentMethod.PAYPAL: {
-        const result = await this.paypalService.buildPaymentUrl(
-          booking.bookingCode,
-          booking.totalAmount,
+        const order = await this.paypalService.buildPaymentUrl(
+          attempt.gatewayOrderCode,
+          attempt.amount,
         );
-        payUrl = result.approveUrl;
-        gatewayOrderId = result.paypalOrderId;
-        break;
+        return {
+          ...attempt,
+          payUrl: order.approveUrl,
+          gatewayOrderId: order.paypalOrderId,
+        };
       }
       default:
         throw new CustomException(
@@ -360,77 +507,35 @@ export class PaymentService {
           'Phương thức thanh toán không hợp lệ',
         );
     }
-
-    await this.dataSource.transaction(async (manager) => {
-      const existingPayment = await manager.findOne(Payment, {
-        where: { bookingId: booking.id },
-      });
-
-      if (!existingPayment) {
-        const created = manager.create(Payment, {
-          bookingId: booking.id,
-          method: dto.method,
-          channel: EPaymentChannel.ONLINE,
-          amount: booking.totalAmount,
-          status: EPaymentStatus.PENDING_PAYMENT,
-          payUrl,
-          gatewayOrderId,
-        });
-        await manager.save(Payment, created);
-      } else {
-        existingPayment.method = dto.method;
-        existingPayment.channel = EPaymentChannel.ONLINE;
-        existingPayment.amount = booking.totalAmount;
-        existingPayment.status = EPaymentStatus.PENDING_PAYMENT;
-        existingPayment.payUrl = payUrl;
-        existingPayment.gatewayOrderId = gatewayOrderId ?? '';
-        await manager.save(Payment, existingPayment);
-      }
-    });
-
-    return new ApiResponse(true, 'Tạo link thanh toán thành công', {
-      bookingId: booking.id,
-      payUrl,
-      paymentRequired: true,
-    });
   }
 
   // ─── PAYMENT STATUS QUERIES (CHỐNG IDOR) ──────────────────────────────
 
+  /** Tra cứu trạng thái theo ID đơn, chỉ chủ đơn và nhân viên được xem. */
   async getPaymentStatus(
     currentUser: IAuthenticatedUser,
     bookingId: number,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
-    const booking = await this.bookingRepository.findOne({
-      where: { id: bookingId },
-      relations: ['payment'],
-    });
-
-    if (!booking) {
-      throw new CustomException(
-        HttpStatus.NOT_FOUND,
-        'BOOKING_NOT_FOUND',
-        'Không tìm thấy đơn đặt vé',
-      );
-    }
-
-    this.assertCanViewBooking(booking, currentUser);
-    return new ApiResponse(
-      true,
-      'Lấy trạng thái thanh toán thành công',
-      this.toPaymentStatusResponse(booking),
-    );
+    return this.readPaymentStatus(currentUser, { id: bookingId });
   }
 
+  /** Tra cứu trạng thái theo mã đơn, dùng ở trang kết quả sau khi rời cổng. */
   async getPaymentStatusByBookingCode(
     currentUser: IAuthenticatedUser,
     bookingCode: string,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
-    const booking = await this.bookingRepository.findOne({
-      where: { bookingCode: bookingCode.trim() },
-      relations: ['payment'],
+    return this.readPaymentStatus(currentUser, {
+      bookingCode: bookingCode.trim(),
     });
+  }
 
+  private async readPaymentStatus(
+    currentUser: IAuthenticatedUser,
+    where: Pick<Booking, 'id'> | Pick<Booking, 'bookingCode'>,
+  ): Promise<ApiResponse<IPaymentStatusResponse>> {
+    // Bước 1: Tải đơn và kiểm tra quyền xem trước khi làm bất cứ việc gì khác
+    const query = { where, relations: ['payment'] };
+    let booking = await this.bookingRepository.findOne(query);
     if (!booking) {
       throw new CustomException(
         HttpStatus.NOT_FOUND,
@@ -438,616 +543,181 @@ export class PaymentService {
         'Không tìm thấy đơn đặt vé',
       );
     }
-
     this.assertCanViewBooking(booking, currentUser);
+
+    // Bước 2: Đơn còn chờ mà đã mở cổng thì hỏi thẳng cổng, không chỉ đợi IPN
+    if (
+      booking.status === EBookingStatus.PENDING &&
+      booking.payment?.status === EPaymentStatus.PENDING_PAYMENT
+    ) {
+      await this.reconcileService.checkBookingThrottled(booking.id);
+      booking = (await this.bookingRepository.findOne(query)) ?? booking;
+    }
+
+    const refundCount = await this.transactionRepository.count({
+      where: { bookingId: booking.id, status: EPaymentStatus.REFUND_PENDING },
+    });
     return new ApiResponse(
       true,
       'Lấy trạng thái thanh toán thành công',
-      this.toPaymentStatusResponse(booking),
+      this.toPaymentStatusResponse(booking, refundCount > 0),
     );
   }
 
-  // ─── MOMO IPN HANDLER ─────────────────────────────────────────────────
+  // ─── GATEWAY CALLBACKS ────────────────────────────────────────────────
 
+  /** Nhận kết quả MoMo gọi về; bỏ qua nếu chữ ký sai hoặc mã giao dịch lạ. */
   async processMoMoIPN(ipnData: IMoMoIpnPayload): Promise<void> {
     if (!this.momoService.verifyIpnSignature(ipnData)) {
-      this.logger.warn('MoMo IPN: invalid signature — rejected');
+      this.logger.warn('MoMo IPN: chữ ký không hợp lệ');
       return;
     }
-
-    const orderId = String(ipnData.orderId ?? '');
-    const amount = Number(ipnData.amount);
-    const resultCode = Number(ipnData.resultCode);
-    const transId = String(ipnData.transId ?? '');
-
-    const booking = await this.bookingRepository.findOne({
-      where: { bookingCode: orderId },
-    });
-    if (!booking) {
-      this.logger.warn(`MoMo IPN: booking not found for orderId=${orderId}`);
+    const orderCode = String(ipnData.orderId ?? '');
+    const transaction = await this.findAttempt(orderCode, EPaymentMethod.MOMO);
+    if (!transaction) {
+      this.logger.warn(`MoMo IPN: không tìm thấy giao dịch ${orderCode}`);
       return;
     }
-
-    if (amount !== booking.totalAmount) {
-      this.logger.warn(
-        `MoMo IPN: amount mismatch for ${orderId}. Expected=${booking.totalAmount}, Got=${amount}`,
-      );
-      return;
-    }
-
-    if (booking.status === EBookingStatus.PAID) {
-      this.logger.log(`MoMo IPN: ${orderId} already PAID — idempotent skip`);
-      return;
-    }
-
-    // Đơn đã hủy/hết hạn nhưng cổng báo thu được tiền: ghi nhận để hoàn lại
-    if (booking.status !== EBookingStatus.PENDING) {
-      if (resultCode === 0) {
-        await this.refundService.recordLatePayment(
-          booking.id,
-          EPaymentMethod.MOMO,
-          transId,
-        );
-      }
-      return;
-    }
-
-    if (resultCode === 0) {
-      await this.confirmPaymentSuccess(
-        booking.id,
-        EPaymentMethod.MOMO,
-        transId,
-        EPaymentChannel.ONLINE,
-      );
-    } else {
-      await this.markPaymentFailed(booking.id);
-      this.logger.warn(
-        `MoMo IPN: payment failed for ${orderId}, resultCode=${resultCode}`,
-      );
-    }
+    await this.reconcileService.applyResult(
+      transaction,
+      this.momoService.toGatewayResult(ipnData),
+    );
   }
 
-  // ─── VNPAY IPN HANDLER ────────────────────────────────────────────────
-
+  /**
+   * Nhận kết quả VNPay gọi về và trả mã xác nhận theo quy định của VNPay.
+   *
+   * @returns 97 sai chữ ký, 01 không có giao dịch, 04 lệch tiền, 02 đã xử lý trước đó, 00 đã ghi nhận
+   */
   async processVnpayIPN(query: VnpayQueryParams): Promise<IVnpayIpnResponse> {
+    // Bước 1: Xác minh chữ ký và tìm đúng lần thanh toán
     if (!this.vnpayService.verifyIpnSignature(query)) {
-      this.logger.warn('VNPay IPN: invalid signature — rejected');
+      this.logger.warn('VNPay IPN: chữ ký không hợp lệ');
       return { RspCode: '97', Message: 'Invalid signature' };
     }
-
-    const orderId = String(query['vnp_TxnRef'] ?? '');
-    const responseCode = String(query['vnp_ResponseCode'] ?? '');
-    const transactionStatus = String(query['vnp_TransactionStatus'] ?? '');
-    const vnpAmount = Number(query['vnp_Amount']);
-    const transId = String(query['vnp_TransactionNo'] ?? '');
-
-    const booking = await this.bookingRepository.findOne({
-      where: { bookingCode: orderId },
-    });
-    if (!booking) {
-      this.logger.warn(`VNPay IPN: booking not found for orderId=${orderId}`);
+    const orderCode = String(query['vnp_TxnRef'] ?? '');
+    const transaction = await this.findAttempt(orderCode, EPaymentMethod.VNPAY);
+    if (!transaction) {
+      this.logger.warn(`VNPay IPN: không tìm thấy giao dịch ${orderCode}`);
       return { RspCode: '01', Message: 'Order not found' };
     }
-
-    if (vnpAmount !== booking.totalAmount * 100) {
-      this.logger.warn(
-        `VNPay IPN: amount mismatch for ${orderId}. Expected=${booking.totalAmount * 100}, Got=${vnpAmount}`,
-      );
-      return { RspCode: '04', Message: 'Invalid amount' };
-    }
-
-    if (booking.status === EBookingStatus.PAID) {
-      this.logger.log(`VNPay IPN: ${orderId} already PAID — idempotent skip`);
+    if (
+      transaction.status === EPaymentStatus.SUCCESS ||
+      transaction.status === EPaymentStatus.REFUND_PENDING
+    ) {
       return { RspCode: '02', Message: 'Order already confirmed' };
     }
 
-    // Đơn đã hủy/hết hạn nhưng cổng báo thu được tiền: ghi nhận để hoàn lại
-    if (booking.status !== EBookingStatus.PENDING) {
-      if (responseCode === '00' && transactionStatus === '00') {
-        await this.refundService.recordLatePayment(
-          booking.id,
-          EPaymentMethod.VNPAY,
-          transId,
-        );
-        return { RspCode: '00', Message: 'Confirm Success' };
-      }
-      return { RspCode: '02', Message: 'Order already processed' };
+    // Bước 2: Ghi nhận kết quả, kể cả khi lệch tiền thì vẫn phải lưu lại để hoàn
+    await this.reconcileService.applyResult(
+      transaction,
+      this.vnpayService.toGatewayResult(query),
+    );
+    if (Number(query['vnp_Amount']) !== transaction.amount * 100) {
+      this.logger.warn(`VNPay IPN: lệch số tiền ở giao dịch ${orderCode}`);
+      return { RspCode: '04', Message: 'Invalid amount' };
     }
-
-    // VNPay chuẩn yêu cầu cả vnp_ResponseCode và vnp_TransactionStatus đều bằng '00'
-    if (responseCode === '00' && transactionStatus === '00') {
-      await this.confirmPaymentSuccess(
-        booking.id,
-        EPaymentMethod.VNPAY,
-        transId,
-        EPaymentChannel.ONLINE,
-      );
-    } else {
-      await this.markPaymentFailed(booking.id);
-      this.logger.warn(
-        `VNPay IPN: payment failed for ${orderId}, responseCode=${responseCode}, txStatus=${transactionStatus}`,
-      );
-    }
-
     return { RspCode: '00', Message: 'Confirm Success' };
   }
 
-  // ─── PAYPAL CAPTURE & CANCEL ──────────────────────────────────────────
-
   /**
-   * Xác thực token PayPal khớp với gatewayOrderId trước khi gọi capture,
-   * sau đó đối chiếu số tiền USD, tiền tệ và reference_id trước khi xác nhận đơn PAID.
+   * Khách quay về từ MoMo: hỏi thẳng MoMo kết quả vì IPN có thể không tới được máy chủ.
+   *
+   * @returns Mã đơn đặt vé để mở trang kết quả
    */
-  async capturePayPalOrder(
-    bookingCode: string,
-    paypalToken?: string,
-  ): Promise<string> {
-    const booking = await this.bookingRepository.findOne({
-      where: { bookingCode },
-      relations: ['payment'],
-    });
-    if (!booking) {
-      this.logger.warn(
-        `PayPal capture: booking not found for bookingCode=${bookingCode}`,
-      );
-      return bookingCode;
-    }
-
-    if (booking.status === EBookingStatus.PAID) {
-      return bookingCode;
-    }
-    if (booking.status !== EBookingStatus.PENDING) {
-      return bookingCode;
-    }
-
-    const paypalOrderId = booking.payment?.gatewayOrderId;
-    if (!paypalOrderId || !paypalToken || paypalToken !== paypalOrderId) {
-      this.logger.warn(
-        `PayPal capture: invalid token for booking ${bookingCode}`,
-      );
-      return bookingCode;
-    }
-
-    const captureResult = await this.paypalService.captureOrder(paypalOrderId);
-    const expectedUsd = this.paypalService.convertVndToUsd(booking.totalAmount);
-
-    const isAmountValid =
-      captureResult.completed &&
-      captureResult.currencyCode === 'USD' &&
-      captureResult.capturedAmount === expectedUsd &&
-      (!captureResult.referenceId || captureResult.referenceId === bookingCode);
-
-    if (isAmountValid) {
-      await this.confirmPaymentSuccess(
-        booking.id,
-        EPaymentMethod.PAYPAL,
-        paypalOrderId,
-        EPaymentChannel.ONLINE,
-      );
-    } else {
-      this.logger.warn(
-        `PayPal capture validation failed for ${bookingCode}: expected=${expectedUsd} USD, got=${captureResult.capturedAmount ?? 'null'} ${captureResult.currencyCode ?? ''}`,
-      );
-      await this.markPaymentFailed(booking.id);
-    }
-
-    return bookingCode;
-  }
-
-  /**
-   * Hủy đơn PayPal chỉ khi query token từ PayPal khớp đúng gatewayOrderId đã lưu,
-   * ngăn chặn kẻ lạ đoán bookingCode để phá hủy đơn của khách hàng.
-   */
-  async cancelPayPalOrder(
-    bookingCode: string,
-    paypalToken?: string,
-  ): Promise<void> {
-    const booking = await this.bookingRepository.findOne({
-      where: { bookingCode },
-      relations: ['payment'],
-    });
-    if (!booking || booking.status !== EBookingStatus.PENDING) {
-      return;
-    }
-
-    const expectedOrderId = booking.payment?.gatewayOrderId;
-    if (!expectedOrderId || !paypalToken || paypalToken !== expectedOrderId) {
-      this.logger.warn(
-        `PayPal cancel rejected due to mismatched token for ${bookingCode}`,
-      );
-      return;
-    }
-
-    await this.markPaymentFailed(booking.id);
-  }
-
-  // ─── CONFIRM PAYMENT SUCCESS (1 POSTGRESQL TRANSACTION DUY NHẤT) ──────
-
-  /**
-   * Xác nhận đơn hàng đã thanh toán thành công trong 1 PostgreSQL Transaction duy nhất:
-   * khóa Booking -> cập nhật PAID & Payment SUCCESS -> xuất vé idempotent -> cộng điểm tích lũy.
-   * Sau commit mới giải phóng Redis lock theo owner và gửi email QR + thông báo realtime.
-   */
-  private async confirmPaymentSuccess(
-    bookingId: number,
-    method: EPaymentMethod,
-    transactionCode: string,
-    channel: EPaymentChannel,
-  ): Promise<void> {
-    let issuedTickets: Ticket[] = [];
-    let releasedShowtimeId = 0;
-    let releasedSeatIds: number[] = [];
-    let releasedHolderId: number | null = null;
-    let paidBookingCode = '';
-    let paidUserId: number | null = null;
-    let pointsEarned = 0;
-    let didTransitionToPaid = false;
-
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
-    try {
-      // Bước 1: Khóa hàng Booking bằng pessimistic_write (tách khỏi LEFT JOIN để chuẩn PostgreSQL)
-      const lockedBooking = await queryRunner.manager.findOne(Booking, {
-        where: { id: bookingId },
-        lock: { mode: 'pessimistic_write' },
-      });
-
-      if (!lockedBooking) {
-        throw new CustomException(
-          HttpStatus.NOT_FOUND,
-          'BOOKING_NOT_FOUND',
-          'Không tìm thấy đơn đặt vé',
-        );
-      }
-
-      // Idempotency: nếu IPN khác đã xác nhận PAID trước đó thì kết thúc an toàn
-      if (lockedBooking.status === EBookingStatus.PAID) {
-        await queryRunner.commitTransaction();
-        return;
-      }
-
-      // Chống ghi đè đơn đã EXPIRED hoặc CANCELLED thành PAID
-      if (lockedBooking.status !== EBookingStatus.PENDING) {
-        // Đơn vừa bị hủy trong lúc cổng xác nhận: chuyển sang chờ hoàn tiền
-        await queryRunner.rollbackTransaction();
-        return this.refundService.recordLatePayment(
-          lockedBooking.id,
-          method,
-          transactionCode,
-        );
-      }
-
-      // Bước 2: Cập nhật trạng thái Booking -> PAID và Payment -> SUCCESS
-      await queryRunner.manager.update(
-        Booking,
-        { id: lockedBooking.id },
-        { status: EBookingStatus.PAID },
-      );
-
-      const existingPayment = await queryRunner.manager.findOne(Payment, {
-        where: { bookingId: lockedBooking.id },
-      });
-      const transCode = `TXN-${transactionCode}-${Date.now().toString(36).toUpperCase()}`;
-
-      if (existingPayment) {
-        await queryRunner.manager.update(
-          Payment,
-          { id: existingPayment.id },
-          {
-            status: EPaymentStatus.SUCCESS,
-            method,
-            channel,
-            amount: lockedBooking.totalAmount,
-            transactionCode: transCode,
-            paymentDate: new Date(),
-          },
-        );
-      } else {
-        const paymentEntity = queryRunner.manager.create(Payment, {
-          bookingId: lockedBooking.id,
-          method,
-          channel,
-          amount: lockedBooking.totalAmount,
-          status: EPaymentStatus.SUCCESS,
-          transactionCode: transCode,
-          paymentDate: new Date(),
-        });
-        await queryRunner.manager.save(Payment, paymentEntity);
-      }
-
-      // Bước 3: Xuất vé điện tử (idempotent) ngay trong transaction để đảm bảo đã PAID là luôn có vé
-      issuedTickets = await this.ticketService.generateTicketsWithManager(
-        queryRunner.manager,
-        lockedBooking,
-      );
-
-      // Bước 4: Cộng điểm tích lũy ngay trong transaction với tên cột quoted "loyaltyPoints" chuẩn PostgreSQL
-      pointsEarned = Math.floor(lockedBooking.totalAmount * LOYALTY_EARN_RATE);
-      if (pointsEarned > 0 && lockedBooking.userId) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(User)
-          .set({ loyaltyPoints: () => '"loyaltyPoints" + :pointsEarned' })
-          .where('id = :userId', {
-            userId: lockedBooking.userId,
-            pointsEarned,
-          })
-          .execute();
-      }
-
-      releasedShowtimeId = lockedBooking.showtimeId;
-      releasedSeatIds = issuedTickets.map((ticket) => ticket.seatId);
-      releasedHolderId = lockedBooking.staffId ?? lockedBooking.userId ?? null;
-      paidBookingCode = lockedBooking.bookingCode;
-      paidUserId = lockedBooking.userId ?? null;
-      didTransitionToPaid = true;
-
-      await queryRunner.commitTransaction();
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      this.logger.error(
-        `confirmPaymentSuccess thất bại cho booking #${bookingId}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-      throw error;
-    } finally {
-      await queryRunner.release();
-    }
-
-    if (!didTransitionToPaid) {
-      return;
-    }
-
-    // Bước 5: Tác vụ hậu kỳ ngoài transaction (nhả Redis lock theo owner, gửi email QR inline, thông báo realtime)
-    try {
-      if (releasedSeatIds.length > 0 && releasedHolderId) {
-        await this.redisService.releaseSeatsByOwner(
-          releasedShowtimeId,
-          releasedSeatIds,
-          releasedHolderId,
-        );
-      }
-      await this.broadcastSeatUpdate(releasedShowtimeId);
-
-      const fullBooking = await this.bookingRepository.findOne({
-        where: { id: bookingId },
-        relations: [
-          'showtime',
-          'showtime.movie',
-          'showtime.room',
-          'showtime.room.cinema',
-          'user',
-        ],
-      });
-
-      if (fullBooking?.user?.email && issuedTickets.length > 0) {
-        const emailTickets = issuedTickets
-          .filter((t): t is Ticket & { qrCode: string } => Boolean(t.qrCode))
-          .map((t) => ({
-            qrCode: t.qrCode,
-            seatLabel: t.seat
-              ? t.seat.label || `${t.seat.row}${t.seat.number}`
-              : `#${t.seatId}`,
-          }));
-
-        await this.mailService.sendBookingConfirmationEmail({
-          toEmail: fullBooking.user.email,
-          customerName: fullBooking.user.fullName || fullBooking.user.email,
-          bookingCode: fullBooking.bookingCode,
-          movieTitle: fullBooking.showtime?.movie?.title ?? 'Phim',
-          cinemaName: fullBooking.showtime?.room?.cinema?.name ?? 'Rạp chiếu',
-          roomName: fullBooking.showtime?.room?.name ?? 'Phòng chiếu',
-          showtimeStart: fullBooking.showtime?.publicStartTime ?? new Date(),
-          seatLabels: emailTickets.map((t) => t.seatLabel),
-          totalAmount: fullBooking.totalAmount,
-          tickets: emailTickets,
-        });
-      }
-
-      if (paidUserId) {
-        const pointsText =
-          pointsEarned > 0
-            ? ` Bạn được cộng +${pointsEarned.toLocaleString('vi-VN')} điểm tích lũy!`
-            : '';
-        this.eventEmitter.emit('notification.create', {
-          userId: paidUserId,
-          subject: 'Thanh toán thành công',
-          content: `Đơn hàng ${paidBookingCode} đã thanh toán thành công. Vé điện tử kèm mã QR đã sẵn sàng.${pointsText}`,
-          type: ENotificationType.TICKET_CONFIRM,
-          link: '/booking-history',
-        });
-      }
-    } catch (postError) {
-      // Không ném lỗi hậu kỳ làm hỏng IPN response sau khi giao dịch thanh toán đã commit an toàn
-      this.logger.error(
-        `Lỗi tác vụ hậu kỳ sau thanh toán cho đơn ${paidBookingCode}`,
-        postError instanceof Error ? postError.stack : undefined,
-      );
-    }
-  }
-
-  // ─── MARK PAYMENT FAILED / EXPIRED (TRANSACTION + HOÀN TÀI NGUYÊN) ────
-
-  /**
-   * Chuyển đơn PENDING sang CANCELLED hoặc EXPIRED trong 1 PostgreSQL Transaction có khóa ghi:
-   * đảm bảo không bao giờ ghi đè đơn PAID, không hoàn trùng điểm, đồng thời hoàn đủ SeatHold,
-   * điểm tích lũy, lượt khuyến mãi và tồn kho bắp nước.
-   */
-  private async markPaymentFailed(
-    bookingId: number,
-    targetStatus: EBookingStatus.CANCELLED | EBookingStatus.EXPIRED = EBookingStatus.CANCELLED,
-  ): Promise<boolean> {
-    let releasedShowtimeId = 0;
-    let releasedSeatIds: number[] = [];
-    let releasedHolderId: number | null = null;
-    let bookingCode = '';
-    let notifyUserId: number | null = null;
-    let refundedPoints = 0;
-    let didTransition = false;
-
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
-    try {
-      const lockedBooking = await queryRunner.manager.findOne(Booking, {
-        where: { id: bookingId },
-        lock: { mode: 'pessimistic_write' },
-      });
-
-      // Chỉ xử lý đúng 1 lần khi đơn còn PENDING (ngăn ghi đè PAID và ngăn hoàn trùng điểm/kho)
-      if (!lockedBooking || lockedBooking.status !== EBookingStatus.PENDING) {
-        await queryRunner.commitTransaction();
-        return false;
-      }
-
-      const existingPayment = await queryRunner.manager.findOne(Payment, {
-        where: { bookingId: lockedBooking.id },
-      });
-
-      await queryRunner.manager.update(
-        Booking,
-        { id: lockedBooking.id },
-        { status: targetStatus },
-      );
-
-      if (existingPayment && existingPayment.status !== EPaymentStatus.SUCCESS) {
-        await queryRunner.manager.update(
-          Payment,
-          { id: existingPayment.id },
-          { status: EPaymentStatus.FAILED },
-        );
-      }
-
-      const bookingSeatIds = await restoreBookingResources(
-        queryRunner.manager,
-        lockedBooking,
-      );
-
-      releasedShowtimeId = lockedBooking.showtimeId;
-      releasedSeatIds = bookingSeatIds;
-      releasedHolderId = lockedBooking.staffId ?? lockedBooking.userId ?? null;
-      bookingCode = lockedBooking.bookingCode;
-      notifyUserId = lockedBooking.userId ?? null;
-      refundedPoints = lockedBooking.pointsUsed;
-      didTransition = true;
-
-      await queryRunner.commitTransaction();
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      this.logger.error(
-        `Chuyển trạng thái ${targetStatus} thất bại cho booking #${bookingId}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-      return false;
-    } finally {
-      await queryRunner.release();
-    }
-
-    if (!didTransition) {
-      return false;
-    }
-
-    if (releasedSeatIds.length > 0 && releasedHolderId) {
-      await this.redisService.releaseSeatsByOwner(
-        releasedShowtimeId,
-        releasedSeatIds,
-        releasedHolderId,
-      );
-    }
-    await this.broadcastSeatUpdate(releasedShowtimeId);
-
-    if (notifyUserId) {
-      const isExpired = targetStatus === EBookingStatus.EXPIRED;
-      const pointsText =
-        refundedPoints > 0
-          ? ` Điểm tích lũy đã được hoàn trả (${refundedPoints.toLocaleString('vi-VN')} điểm).`
-          : '';
-      this.eventEmitter.emit('notification.create', {
-        userId: notifyUserId,
-        subject: isExpired ? 'Đơn hàng hết hạn' : 'Thanh toán thất bại',
-        content: isExpired
-          ? `Đơn hàng ${bookingCode} đã bị hủy do quá thời gian thanh toán. Vui lòng đặt lại vé.${pointsText}`
-          : `Đơn hàng ${bookingCode} đã bị hủy do thanh toán thất bại. Vui lòng thử lại.${pointsText}`,
-        type: ENotificationType.PAYMENT_FAILED,
-        link: '/booking-history',
-      });
-    }
-
-    return true;
-  }
-
-  // ─── CRON: HỦY ĐƠN PENDING QUÁ HẠN & DỌN SEAT_HOLD MỒ CÔI ─────────────
-
-  /**
-   * Chạy mỗi phút có distributed lock trên Redis để hủy các đơn PENDING quá hạn
-   * và dọn các SeatHold(HOLDING) đã hết hạn không gắn đơn đặt vé.
-   */
-  @Cron('*/1 * * * *')
-  async expireOverdueBookings(): Promise<void> {
-    const lockToken = randomUUID();
-    const hasLock = await this.redisService.acquireLock(
-      EXPIRE_CRON_LOCK_KEY,
-      lockToken,
-      EXPIRE_CRON_LOCK_TTL_SECONDS,
+  async handleMomoReturn(orderCode: string): Promise<string> {
+    const transaction = await this.findAttempt(orderCode, EPaymentMethod.MOMO);
+    return this.finishReturn(orderCode, transaction, (attempt) =>
+      this.reconcileService.checkTransaction(attempt),
     );
-    if (!hasLock) {
-      return;
-    }
+  }
 
-    try {
-      const now = new Date();
+  /**
+   * Khách quay về từ VNPay. Tham số quay về được ký giống hệt IPN nên khi chữ ký đúng
+   * thì xử lý như IPN; nhờ vậy vẫn ra vé khi VNPay không gọi được về máy chủ.
+   */
+  async handleVnpayReturn(query: VnpayQueryParams): Promise<string> {
+    const orderCode = String(query['vnp_TxnRef'] ?? '');
+    const transaction = await this.findAttempt(orderCode, EPaymentMethod.VNPAY);
+    return this.finishReturn(orderCode, transaction, () =>
+      this.processVnpayIPN(query),
+    );
+  }
 
-      // Bước 1: Chỉ truy vấn các đơn PENDING đã quá expiredAt tận dụng Composite Index (status, expiredAt)
-      const overdueBookings = await this.bookingRepository.find({
-        where: {
-          status: EBookingStatus.PENDING,
-          expiredAt: LessThan(now),
-        },
-        select: ['id', 'bookingCode'],
-      });
+  /** Khách đã đồng ý trả ở PayPal: kiểm tra đơn rồi mới thu tiền. */
+  async handlePaypalReturn(
+    orderCode: string,
+    paypalToken: string,
+  ): Promise<string> {
+    const transaction = await this.findPaypalAttempt(orderCode, paypalToken);
+    return this.finishReturn(orderCode, transaction, (attempt) =>
+      this.reconcileService.checkTransaction(attempt),
+    );
+  }
 
-      if (overdueBookings.length > 0) {
-        this.logger.log(
-          `Cron: đang xử lý hết hạn cho ${overdueBookings.length} đơn PENDING`,
-        );
-        for (const booking of overdueBookings) {
-          await this.markPaymentFailed(booking.id, EBookingStatus.EXPIRED);
-        }
-      }
-
-      // Bước 2: Dọn các bản ghi SeatHold(HOLDING) quá hạn mà khách chưa tạo booking (chống bóng ma khóa ghế)
-      const staleHolds = await this.seatHoldRepository.find({
-        where: {
-          status: ESeatHoldStatus.HOLDING,
-          expiredAt: LessThan(now),
-        },
-        select: ['id', 'showtimeId'],
-      });
-
-      if (staleHolds.length > 0) {
-        const staleHoldIds = staleHolds.map((h) => h.id);
-        const affectedShowtimeIds = [
-          ...new Set(staleHolds.map((h) => h.showtimeId)),
-        ];
-
-        await this.seatHoldRepository.update(
-          { id: In(staleHoldIds), status: ESeatHoldStatus.HOLDING },
-          { status: ESeatHoldStatus.RELEASED },
-        );
-
-        for (const showtimeId of affectedShowtimeIds) {
-          await this.broadcastSeatUpdate(showtimeId);
-        }
-      }
-    } finally {
-      await this.redisService.releaseLock(EXPIRE_CRON_LOCK_KEY, lockToken);
-    }
+  /** Khách bấm hủy ở PayPal: chỉ lần thanh toán này kết thúc, đơn và ghế vẫn còn. */
+  async handlePaypalCancel(
+    orderCode: string,
+    paypalToken: string,
+  ): Promise<string> {
+    const transaction = await this.findPaypalAttempt(orderCode, paypalToken);
+    return this.finishReturn(orderCode, transaction, (attempt) =>
+      this.settlementService.markAttemptFailed(attempt.id),
+    );
   }
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
+
+  private findAttempt(
+    gatewayOrderCode: string,
+    method: EPaymentMethod,
+  ): Promise<PaymentTransaction | null> {
+    if (!gatewayOrderCode) {
+      return Promise.resolve(null);
+    }
+    return this.transactionRepository.findOne({
+      where: { gatewayOrderCode, method },
+      relations: ['booking'],
+    });
+  }
+
+  /** SECURITY: token do PayPal cấp phải khớp, biết mã đơn thôi thì không thao tác được. */
+  private async findPaypalAttempt(
+    orderCode: string,
+    paypalToken: string,
+  ): Promise<PaymentTransaction | null> {
+    const transaction = await this.findAttempt(orderCode, EPaymentMethod.PAYPAL);
+    if (!transaction || transaction.gatewayOrderId !== paypalToken) {
+      this.logger.warn(`PayPal: mã xác nhận không khớp giao dịch ${orderCode}`);
+      return null;
+    }
+    return transaction;
+  }
+
+  /** Xử lý lần quay về; lỗi chỉ ghi log vì khách vẫn phải được đưa tới trang kết quả. */
+  private async finishReturn(
+    orderCode: string,
+    transaction: PaymentTransaction | null,
+    handle: (transaction: PaymentTransaction) => Promise<unknown>,
+  ): Promise<string> {
+    if (!transaction) {
+      return orderCode;
+    }
+    const isSettled =
+      transaction.status === EPaymentStatus.SUCCESS ||
+      transaction.status === EPaymentStatus.REFUND_PENDING;
+    if (!isSettled) {
+      try {
+        await handle(transaction);
+      } catch (error) {
+        this.logger.error(
+          `Chưa ghi nhận được kết quả của giao dịch ${orderCode}, sẽ hỏi lại sau`,
+          error instanceof Error ? error.stack : undefined,
+        );
+      }
+    }
+    return transaction.booking.bookingCode;
+  }
 
   private assertCanOperateBooking(
     booking: Booking,
@@ -1085,43 +755,32 @@ export class PaymentService {
     }
   }
 
-  private toPaymentStatusResponse(booking: Booking): IPaymentStatusResponse {
-    let statusForFrontend: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
-
-    switch (booking.status) {
-      case EBookingStatus.PAID:
-        statusForFrontend = 'PAID';
-        break;
-      case EBookingStatus.EXPIRED:
-        statusForFrontend = 'EXPIRED';
-        break;
-      case EBookingStatus.CANCELLED:
-        statusForFrontend = 'FAILED';
-        break;
-      default:
-        statusForFrontend =
-          booking.payment?.status === EPaymentStatus.FAILED
-            ? 'FAILED'
-            : 'PENDING';
-    }
-
+  private toPaymentStatusResponse(
+    booking: Booking,
+    hasPendingRefund: boolean,
+  ): IPaymentStatusResponse {
+    const statusByBooking: Record<
+      EBookingStatus,
+      IPaymentStatusResponse['status']
+    > = {
+      [EBookingStatus.PAID]: 'PAID',
+      [EBookingStatus.EXPIRED]: 'EXPIRED',
+      [EBookingStatus.CANCELLED]: 'FAILED',
+      [EBookingStatus.PENDING]: 'PENDING',
+    };
     return {
       bookingId: booking.id,
       bookingCode: booking.bookingCode,
-      status: statusForFrontend,
+      status: statusByBooking[booking.status],
+      // Lần trả vừa rồi hỏng nhưng đơn còn hạn: khách được chọn cách khác
+      isLastAttemptFailed:
+        booking.status === EBookingStatus.PENDING &&
+        booking.payment?.status === EPaymentStatus.FAILED,
+      hasPendingRefund,
+      expiredAt: booking.expiredAt,
       paymentMethod: booking.payment?.method,
       transactionCode: booking.payment?.transactionCode,
       paymentDate: booking.payment?.paymentDate,
     };
-  }
-
-  private async broadcastSeatUpdate(showtimeId: number): Promise<void> {
-    const heldSeatIds = await this.redisService.getHeldSeatIds(showtimeId);
-    const confirmedHolds = await this.seatHoldRepository.find({
-      where: { showtimeId, status: ESeatHoldStatus.CONFIRMED },
-      select: ['seatId'],
-    });
-    const bookedSeatIds = confirmedHolds.map((h) => h.seatId);
-    this.seatGateway.emitSeatUpdate(showtimeId, heldSeatIds, bookedSeatIds);
   }
 }
