@@ -49,6 +49,10 @@ export class Showtime {
   @Column({ type: 'enum', enum: EShowtimeStatus })
   status: EShowtimeStatus;
 
+  // Suất bán trước ngày khởi chiếu chính thức của phim
+  @Column({ default: false })
+  isEarlyScreening: boolean;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
