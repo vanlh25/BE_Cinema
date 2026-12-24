@@ -1,3 +1,9 @@
+import type { BookingActor } from '../../core/security/guest/booking-actor';
+import {
+  getBookingContact,
+  isBookingOwner,
+} from '../booking/utils/booking-owner';
+import { normalizeVietnamPhone } from '../booking/utils/vietnam-phone';
 import { User } from '../users/entities/user.entity';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -46,14 +52,26 @@ export interface ICheckInHistoryResponse {
 }
 
 export interface ITicketLookupResponse {
-  lookupType: 'TICKET' | 'BOOKING';
+  lookupType: 'TICKET' | 'BOOKING' | 'PHONE';
   bookingCode: string;
-  bookingStatus: EBookingStatus;
+  bookingStatus: EBookingStatus | null;
   tickets: Ticket[];
+  // Chỉ có khi tra theo số điện thoại: các đơn để nhân viên chọn
+  orders?: IPhoneOrder[];
+}
+
+export interface IPhoneOrder {
+  bookingCode: string;
+  customerName: string;
+  movieTitle: string;
+  publicStartTime: Date;
+  seatLabels: string | null;
 }
 
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 // Cho phép soát vé trước giờ bắt đầu suất chiếu tối đa 60 phút
+const PHONE_LOOKUP_REGEX = /^0\d{9}$/;
+const MAX_PHONE_ORDERS = 20;
 const CHECKIN_EARLY_MINUTES = 60;
 const FALLBACK_SHOWTIME_DURATION_MS = 3 * 60 * 60 * 1000;
 
@@ -271,7 +289,10 @@ export class TicketService {
       }
 
       // Bước 2: Kiểm tra trạng thái đã soát hoặc đã hủy ngay sau khi giữ khóa ghi
-      if (lockedTicket.isCheckedIn || lockedTicket.status === ETicketStatus.USED) {
+      if (
+        lockedTicket.isCheckedIn ||
+        lockedTicket.status === ETicketStatus.USED
+      ) {
         const checkedAtText = lockedTicket.checkedInAt
           ? new Date(lockedTicket.checkedInAt).toLocaleString('vi-VN', {
               timeZone: VIETNAM_TIMEZONE,
@@ -462,7 +483,7 @@ export class TicketService {
    */
   async getTicketsByBooking(
     bookingId: number,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
   ): Promise<ApiResponse<Ticket[]>> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId },
@@ -531,6 +552,10 @@ export class TicketService {
     staff: IAuthenticatedUser,
   ): Promise<ApiResponse<ITicketLookupResponse>> {
     const normalizedCode = code.trim();
+    const phone = normalizeVietnamPhone(normalizedCode);
+    if (PHONE_LOOKUP_REGEX.test(phone)) {
+      return this.lookupByPhone(phone, staff);
+    }
 
     if (normalizedCode.toUpperCase().startsWith('BK')) {
       const booking = await this.bookingRepository.findOne({
@@ -582,6 +607,54 @@ export class TicketService {
     });
   }
 
+  /** Các đơn đã trả tiền của một số điện thoại, suất chưa chiếu xong, trong phạm vi rạp của nhân viên. */
+  private async lookupByPhone(
+    phone: string,
+    staff: IAuthenticatedUser,
+  ): Promise<ApiResponse<ITicketLookupResponse>> {
+    const cinemaId = getStaffCinemaId(staff);
+    const builder = this.bookingRepository
+      .createQueryBuilder('booking')
+      .leftJoinAndSelect('booking.user', 'customer')
+      .innerJoinAndSelect('booking.showtime', 'showtime')
+      .innerJoinAndSelect('showtime.movie', 'movie')
+      .innerJoinAndSelect('showtime.room', 'room')
+      .where('booking.status = :paid', { paid: EBookingStatus.PAID })
+      .andWhere('showtime.movieEndTime > :now', { now: new Date() })
+      // Số trong hồ sơ tài khoản có thể được nhập kèm khoảng trắng, gạch hoặc +84
+      .andWhere(
+        `(booking.guestPhone = :phone OR regexp_replace(regexp_replace(customer.phone, '[^0-9]', '', 'g'), '^84', '0') = :phone)`,
+        { phone },
+      )
+      .orderBy('showtime.publicStartTime', 'ASC')
+      .addOrderBy('booking.id', 'ASC')
+      .take(MAX_PHONE_ORDERS);
+    if (cinemaId !== null) {
+      builder.andWhere('room.cinemaId = :cinemaId', { cinemaId });
+    }
+    const bookings = await builder.getMany();
+    if (bookings.length === 0) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'BOOKING_NOT_FOUND',
+        'Không có vé sắp chiếu nào của số điện thoại này tại rạp',
+      );
+    }
+    return new ApiResponse(true, 'Tra cứu theo số điện thoại thành công', {
+      lookupType: 'PHONE',
+      bookingCode: '',
+      bookingStatus: null,
+      tickets: [],
+      orders: bookings.map((booking) => ({
+        bookingCode: booking.bookingCode,
+        customerName: getBookingContact(booking)?.name ?? 'Khách',
+        movieTitle: booking.showtime.movie.title,
+        publicStartTime: booking.showtime.publicStartTime,
+        seatLabels: booking.seatLabels,
+      })),
+    });
+  }
+
   /**
    * Tra cứu danh sách và lịch sử soát vé cho Staff/Admin theo suất chiếu, rạp, mã đơn hoặc trạng thái soát,
    * trả kèm thống kê tổng số vé / đã soát / chưa soát.
@@ -620,9 +693,10 @@ export class TicketService {
       const escapedCode = bookingCode
         .trim()
         .replace(/[\\%_]/g, (char) => `\\${char}`);
-      baseQb.andWhere(`booking.bookingCode ILIKE :bookingCode ESCAPE '\\'`, {
-        bookingCode: `%${escapedCode}%`,
-      });
+      baseQb.andWhere(
+        `(booking.bookingCode ILIKE :keyword ESCAPE '\\' OR booking.guestPhone LIKE :keyword ESCAPE '\\' OR customer.phone LIKE :keyword ESCAPE '\\')`,
+        { keyword: `%${escapedCode}%` },
+      );
     }
 
     // Tính số lượng tổng vé và vé đã soát bằng 1 truy vấn aggregate nhẹ trên PostgreSQL
@@ -770,12 +844,13 @@ export class TicketService {
 
   private assertCanAccessBooking(
     booking: Booking,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     cinemaId: number | undefined,
   ): void {
-    const isOwner =
-      booking.userId === currentUser.id || booking.staffId === currentUser.id;
-    if (!isOwner && !canOperateCinema(currentUser, cinemaId)) {
+    if (
+      !isBookingOwner(booking, currentUser) &&
+      !canOperateCinema(currentUser, cinemaId)
+    ) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',

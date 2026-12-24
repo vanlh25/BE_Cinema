@@ -15,6 +15,9 @@ import {
 } from '@nestjs/common';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
+import type { BookingActor } from '../../core/security/guest/booking-actor';
+import { CurrentActor } from '../../core/security/guest/booking-actor.decorator';
+import { BookingActorGuard } from '../../core/security/guest/booking-actor.guard';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import { Roles } from '../../core/security/roles/roles.decorator';
@@ -103,13 +106,13 @@ export class TicketController {
   }
 
   @Get('booking/:bookingId')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async getTicketsByBooking(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('bookingId', ParseIntPipe) bookingId: number,
   ): Promise<ApiResponse<Ticket[]>> {
-    return this.ticketService.getTicketsByBooking(bookingId, req.user);
+    return this.ticketService.getTicketsByBooking(bookingId, actor);
   }
 
   @Get('lookup/:code')
