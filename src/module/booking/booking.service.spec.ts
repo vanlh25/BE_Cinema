@@ -183,9 +183,11 @@ describe('BookingService', () => {
 
   describe('loyalty discount cap', () => {
     it('limits combo redemption to 20% of the order', () => {
-      const resolve = (service as unknown as {
-        resolvePointsDiscount: (subtotal: number, points: number) => unknown;
-      }).resolvePointsDiscount.bind(service);
+      const resolve = (
+        service as unknown as {
+          resolvePointsDiscount: (subtotal: number, points: number) => unknown;
+        }
+      ).resolvePointsDiscount.bind(service);
 
       expect(resolve(200000, 109000)).toEqual({
         pointsUsed: 40000,
@@ -229,14 +231,27 @@ describe('BookingService', () => {
         { seatId: 3, expiredAt: soon },
         { seatId: 4, expiredAt: later },
       ]);
-      redisServiceMock.getSeatHolders.mockResolvedValue(new Map([[1, 10], [2, 11], [3, 10], [4, 10]]));
+      redisServiceMock.getSeatHolders.mockResolvedValue(
+        new Map([
+          [1, 10],
+          [2, 11],
+          [3, 10],
+          [4, 10],
+        ]),
+      );
 
       await expect(service.getMyActiveHold(10, 25)).resolves.toMatchObject({
         data: { seatIds: [3, 4], expiredAt: soon },
       });
-      expect(seatHoldRepo.find).toHaveBeenCalledWith(expect.objectContaining({
-        where: expect.objectContaining({ userId: 10, showtimeId: 25, status: ESeatHoldStatus.HOLDING }),
-      }));
+      expect(seatHoldRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 10,
+            showtimeId: 25,
+            status: ESeatHoldStatus.HOLDING,
+          }),
+        }),
+      );
       expect(redisServiceMock.getSeatHolders).toHaveBeenCalledTimes(1);
     });
   });
@@ -342,16 +357,29 @@ describe('BookingService', () => {
           publicStartTime: new Date(Date.now() + 3_600_000),
           room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
         });
-        seatRepo.find.mockResolvedValue([{ id: 101, row: 'A', number: 1, roomId: 2, status: ESeatStatus.EMPTY }]);
+        seatRepo.find.mockResolvedValue([
+          {
+            id: 101,
+            row: 'A',
+            number: 1,
+            roomId: 2,
+            status: ESeatStatus.EMPTY,
+          },
+        ]);
         ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
-        queryRunnerMock.manager.findOne.mockResolvedValue({ id: 10, bookingCode: 'BK-OLD' });
+        queryRunnerMock.manager.findOne.mockResolvedValue({
+          id: 10,
+          bookingCode: 'BK-OLD',
+        });
         seatHoldRepo.find.mockResolvedValue([]);
       });
 
       it('blocks a customer who still has an unpaid order', async () => {
         await expect(
           service.createBooking(10, { showtimeId: 1, seatIds: [101] }),
-        ).rejects.toMatchObject({ response: { error: { code: 'PENDING_BOOKING_EXISTS' } } });
+        ).rejects.toMatchObject({
+          response: { error: { code: 'PENDING_BOOKING_EXISTS' } },
+        });
         // Khóa dòng khách trước khi kiểm tra để hai yêu cầu song song phải xếp hàng
         expect(queryRunnerMock.manager.findOne).toHaveBeenNthCalledWith(
           1,

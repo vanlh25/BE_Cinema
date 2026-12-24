@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
 import { Room } from './room.entity';
 import { ECinemaStatus } from '../enums/cinema.enum';
 
@@ -32,4 +40,3 @@ export class Cinema {
   @OneToMany(() => Room, (room) => room.cinema)
   rooms: Room[];
 }
-

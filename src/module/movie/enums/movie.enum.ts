@@ -9,4 +9,3 @@ export enum EMovieFormat {
   FORMAT_3D = 'FORMAT_3D',
   IMAX = 'IMAX',
 }
-

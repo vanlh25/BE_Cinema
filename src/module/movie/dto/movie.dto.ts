@@ -202,7 +202,9 @@ export class UpdateMovieRequestDto {
 
   // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục; form có ảnh gửi giá trị dạng chuỗi
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => value === true || value === 'true')
+  @Transform(
+    ({ value }: { value: unknown }) => value === true || value === 'true',
+  )
   @IsBoolean()
   isConfirmed?: boolean;
 }

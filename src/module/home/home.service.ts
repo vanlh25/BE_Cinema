@@ -128,7 +128,9 @@ export class HomeService {
       month: '2-digit',
       day: '2-digit',
     }).format(now);
-    const todayStart = new Date(`${todayDateStr}T00:00:00.000${VIETNAM_OFFSET}`);
+    const todayStart = new Date(
+      `${todayDateStr}T00:00:00.000${VIETNAM_OFFSET}`,
+    );
     const todayEnd = new Date(`${todayDateStr}T23:59:59.999${VIETNAM_OFFSET}`);
     const todayDateOnly = new Date(`${todayDateStr}T00:00:00.000Z`);
 
@@ -250,7 +252,10 @@ export class HomeService {
       },
       upcomingShowtimes: upcomingShowtimes.map(formatShowtime),
       activePromotions: activePromotions
-        .filter((promo) => promo.maxUsage === null || promo.usedCount < promo.maxUsage)
+        .filter(
+          (promo) =>
+            promo.maxUsage === null || promo.usedCount < promo.maxUsage,
+        )
         .slice(0, HOME_PROMOTION_LIMIT)
         .map(formatPromotion),
       audiencePick: nowShowing.length > 0 ? formatMovie(nowShowing[0]) : null,

@@ -386,9 +386,7 @@ export class CinemaService {
     return new ApiResponse(true, 'Lấy danh sách phòng chiếu thành công', rooms);
   }
 
-  async getRoomById(
-    roomId: number,
-  ): Promise<ApiResponse<IRoomDetailResponse>> {
+  async getRoomById(roomId: number): Promise<ApiResponse<IRoomDetailResponse>> {
     const room = await this.roomRepository.findOne({
       where: { id: roomId },
       relations: ['cinema', 'seats'],

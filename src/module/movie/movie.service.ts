@@ -12,10 +12,7 @@ import {
   IAffectedShowtime,
   ShowtimeImpactService,
 } from '../showtime/showtime-impact.service';
-import {
-  startOfVietnamDay,
-  toDateOnly,
-} from '../showtime/utils/vietnam-day';
+import { startOfVietnamDay, toDateOnly } from '../showtime/utils/vietnam-day';
 import {
   CreateMovieRequestDto,
   GetMoviesQueryDto,
@@ -133,11 +130,13 @@ export class MovieService {
       request.duration !== undefined &&
       request.duration !== movie.durationMinutes;
     if (request.name !== undefined) movie.title = request.name.trim();
-    if (request.description !== undefined) movie.description = request.description;
+    if (request.description !== undefined)
+      movie.description = request.description;
     if (request.status !== undefined) movie.status = request.status;
     if (posterUrl !== undefined) movie.posterUrl = posterUrl;
     if (request.trailerUrl !== undefined) movie.trailerUrl = request.trailerUrl;
-    if (request.duration !== undefined) movie.durationMinutes = request.duration;
+    if (request.duration !== undefined)
+      movie.durationMinutes = request.duration;
     if (request.releaseDate !== undefined) {
       movie.releaseDate = request.releaseDate;
     }

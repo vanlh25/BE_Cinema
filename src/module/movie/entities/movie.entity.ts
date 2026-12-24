@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
 import { EMovieStatus } from '../enums/movie.enum';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Promotion } from '../../promotion/entities/promotion.entity';
@@ -62,4 +70,3 @@ export class Movie {
   @OneToMany(() => Promotion, (promotion) => promotion.movie)
   promotions: Promotion[];
 }
-

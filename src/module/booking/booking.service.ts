@@ -14,7 +14,12 @@ import {
   getStaffCinemaId,
 } from '../../core/security/roles/staff-scope';
 import { Seat } from '../cinema/entities/seat.entity';
-import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
+import {
+  ERoomType,
+  ESeatStatus,
+  ECinemaStatus,
+  ERoomStatus,
+} from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
@@ -526,7 +531,10 @@ export class BookingService {
 
       // 5c. Khóa dòng User và trừ điểm tích lũy atomic (có quote ngoặc kép "loyaltyPoints" chuẩn PostgreSQL)
       let pointsDiscountAmount = 0;
-      if (userId && (redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))) {
+      if (
+        userId &&
+        (redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))
+      ) {
         const loyaltyResult = await this.deductLoyaltyPointsInTransaction(
           queryRunner.manager,
           userId,
@@ -551,7 +559,10 @@ export class BookingService {
       }
 
       finalTotalAmount = Math.max(
-        ticketTotal + concessionTotal - promotionDiscount - pointsDiscountAmount,
+        ticketTotal +
+          concessionTotal -
+          promotionDiscount -
+          pointsDiscountAmount,
         0,
       );
 
@@ -647,7 +658,12 @@ export class BookingService {
 
     const fullBooking = await this.bookingRepository.findOne({
       where: { id: savedBookingId },
-      relations: ['bookingConcessions', 'bookingConcessions.product', 'seatHolds', 'seatHolds.seat'],
+      relations: [
+        'bookingConcessions',
+        'bookingConcessions.product',
+        'seatHolds',
+        'seatHolds.seat',
+      ],
     });
 
     await this.broadcastSeatUpdate(dto.showtimeId);
@@ -920,13 +936,25 @@ export class BookingService {
   ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
     const now = new Date();
     const holds = await this.seatHoldRepository.find({
-      where: { showtimeId, userId, status: ESeatHoldStatus.HOLDING, expiredAt: MoreThan(now) },
+      where: {
+        showtimeId,
+        userId,
+        status: ESeatHoldStatus.HOLDING,
+        expiredAt: MoreThan(now),
+      },
       select: ['seatId', 'expiredAt'],
       order: { expiredAt: 'ASC', seatId: 'ASC' },
     });
     // Một bản ghi DB còn hạn chưa đủ: khóa Redis có thể đã mất hoặc đổi chủ.
-    const holders = await this.redisService.getSeatHolders(showtimeId, holds.map((hold) => hold.seatId));
-    const activeHolds = holds.filter((hold) => holders.get(hold.seatId) === userId && hold.expiredAt.getTime() > Date.now());
+    const holders = await this.redisService.getSeatHolders(
+      showtimeId,
+      holds.map((hold) => hold.seatId),
+    );
+    const activeHolds = holds.filter(
+      (hold) =>
+        holders.get(hold.seatId) === userId &&
+        hold.expiredAt.getTime() > Date.now(),
+    );
 
     return new ApiResponse(true, 'Đã kiểm tra phiên giữ ghế', {
       seatIds: activeHolds.map((hold) => hold.seatId),
@@ -1008,17 +1036,12 @@ export class BookingService {
     }
 
     const [bookings, totalItems] = await builder.getManyAndCount();
-    return new ApiResponse(
-      true,
-      'Lấy danh sách đặt vé thành công',
-      bookings,
-      {
-        page,
-        pageSize,
-        totalItems,
-        totalPages: Math.ceil(totalItems / pageSize),
-      },
-    );
+    return new ApiResponse(true, 'Lấy danh sách đặt vé thành công', bookings, {
+      page,
+      pageSize,
+      totalItems,
+      totalPages: Math.ceil(totalItems / pageSize),
+    });
   }
 
   async getUserBookingHistory(
@@ -1049,12 +1072,12 @@ export class BookingService {
     });
 
     const totalPages = Math.ceil(totalItems / pageSize);
-    return new ApiResponse(
-      true,
-      'Lấy lịch sử đặt vé thành công',
-      bookings,
-      { page, pageSize, totalItems, totalPages },
-    );
+    return new ApiResponse(true, 'Lấy lịch sử đặt vé thành công', bookings, {
+      page,
+      pageSize,
+      totalItems,
+      totalPages,
+    });
   }
 
   // ─── UPDATE CONCESSIONS ON PENDING BOOKING ────────────────────────────
@@ -1423,7 +1446,9 @@ export class BookingService {
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
-  private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
+  private async validateBookableShowtime(
+    showtimeId: number,
+  ): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
       relations: ['room', 'room.cinema', 'movie'],
@@ -1762,10 +1787,10 @@ export class BookingService {
         .createQueryBuilder()
         .update(ConcessionProduct)
         .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-        .where(
-          'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
-          { id: item.productId, qty: item.quantity },
-        )
+        .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
+          id: item.productId,
+          qty: item.quantity,
+        })
         .execute();
 
       if (updateRes.affected !== 1) {
@@ -1831,10 +1856,10 @@ export class BookingService {
           .createQueryBuilder()
           .update(ConcessionProduct)
           .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-          .where(
-            'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
-            { id: productId, qty: entry.delta },
-          )
+          .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
+            id: productId,
+            qty: entry.delta,
+          })
           .execute();
         if (deductRes.affected !== 1) {
           throw new CustomException(

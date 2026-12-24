@@ -39,9 +39,7 @@ export class ShowtimeController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async create(
-    @Body() dto: CreateShowtimeDto,
-  ): Promise<ApiResponse<Showtime>> {
+  async create(@Body() dto: CreateShowtimeDto): Promise<ApiResponse<Showtime>> {
     return this.showtimeService.create(dto);
   }
 

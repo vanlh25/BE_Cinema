@@ -369,11 +369,7 @@ export class AuthService {
       );
     }
 
-    if (
-      !payload.userId ||
-      !payload.jti ||
-      payload.tokenType !== 'refresh'
-    ) {
+    if (!payload.userId || !payload.jti || payload.tokenType !== 'refresh') {
       throw new CustomException(
         HttpStatus.UNAUTHORIZED,
         'INVALID_REFRESH_TOKEN',

@@ -52,8 +52,8 @@ export class GetCinemaShowtimesQueryDto {
   toDate?: string;
 
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    value === 'true' || value === true,
+  @Transform(
+    ({ value }: { value: unknown }) => value === 'true' || value === true,
   )
   @IsBoolean()
   includePast?: boolean;

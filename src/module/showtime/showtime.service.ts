@@ -206,7 +206,8 @@ export class ShowtimeService {
     this.assertMovieCanReopen(movie, dto.isConfirmed);
 
     const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
-    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
+    const postBuffer =
+      dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
     const isEarlyScreening = this.assertStartTimeAllowed(
@@ -380,7 +381,8 @@ export class ShowtimeService {
 
     // Bước 4: Quét các ngày & khung giờ theo múi giờ Việt Nam, xếp phòng không trùng lịch ngay trên bộ nhớ
     const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
-    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
+    const postBuffer =
+      dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const screeningEndLimit = movie.screeningEndDate
       ? this.parseDateEndVN(movie.screeningEndDate)
       : null;
@@ -504,9 +506,7 @@ export class ShowtimeService {
     });
   }
 
-  async findAll(
-    query: GetShowtimesQueryDto,
-  ): Promise<ApiResponse<Showtime[]>> {
+  async findAll(query: GetShowtimesQueryDto): Promise<ApiResponse<Showtime[]>> {
     const { page, pageSize, movieId, cinemaId, status, date } = query;
     const skip = (page - 1) * pageSize;
 
@@ -690,8 +690,7 @@ export class ShowtimeService {
     const isCancelled =
       dto.status === EShowtimeStatus.CANCELLED &&
       showtime.status !== EShowtimeStatus.CANCELLED;
-    const isTimeChanged =
-      newPublicStart.getTime() !== oldPublicStart.getTime();
+    const isTimeChanged = newPublicStart.getTime() !== oldPublicStart.getTime();
     this.assertCanChange(showtime, dto.status, isTimeChanged, newPublicStart);
 
     if (dto.format !== undefined && dto.format !== showtime.format) {
@@ -823,9 +822,14 @@ export class ShowtimeService {
       .innerJoin('showtime.movie', 'movie', 'movie.status != :stopped', {
         stopped: EMovieStatus.STOPPED,
       })
-      .innerJoinAndSelect('showtime.room', 'room', 'room.status = :roomActive', {
-        roomActive: ERoomStatus.ACTIVE,
-      })
+      .innerJoinAndSelect(
+        'showtime.room',
+        'room',
+        'room.status = :roomActive',
+        {
+          roomActive: ERoomStatus.ACTIVE,
+        },
+      )
       .innerJoinAndSelect(
         'room.cinema',
         'cinema',
@@ -860,7 +864,9 @@ export class ShowtimeService {
     const fromBound = query?.fromDate
       ? this.parseDateStartVN(query.fromDate)
       : query?.includePast
-        ? new Date(now.getTime() - DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000)
+        ? new Date(
+            now.getTime() - DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000,
+          )
         : now;
     const toBound = query?.toDate
       ? this.parseDateEndVN(query.toDate)

@@ -1,4 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToMany, JoinColumn, Unique, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  OneToMany,
+  JoinColumn,
+  Unique,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
 import { EMovieFormat } from '../../movie/enums/movie.enum';
 import { Movie } from '../../movie/entities/movie.entity';
 import { Room } from '../../cinema/entities/room.entity';
@@ -73,8 +84,6 @@ export class Showtime {
   @OneToMany(() => SeatHold, (seatHold) => seatHold.showtime)
   seatHolds: SeatHold[];
 
-
   @OneToMany(() => Ticket, (ticket) => ticket.showtime)
   tickets: Ticket[];
 }
-
