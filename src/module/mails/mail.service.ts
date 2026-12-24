@@ -8,6 +8,8 @@ import * as QRCode from 'qrcode';
 export interface IBookingEmailTicketItem {
   qrCode: string;
   seatLabel: string;
+  // Loại vé cần mang giấy tờ, trống với vé người lớn
+  audienceLabel: string | null;
 }
 
 export interface IBookingConfirmationEmailPayload {
@@ -131,7 +133,7 @@ export class MailService {
       ticketCardsHtml.push(`
         <div style="margin: 14px 0; padding: 16px; border: 1px dashed #cbd5e1; border-radius: 8px; text-align: center; background-color: #f8fafc;">
           <p style="margin: 0 0 8px 0; font-weight: bold; color: #0f172a;">
-            Ghế ${this.escapeHtml(ticket.seatLabel)} — Mã vé: ${this.escapeHtml(ticket.qrCode)}
+            Ghế ${this.escapeHtml(ticket.seatLabel)}${ticket.audienceLabel ? ` (${this.escapeHtml(ticket.audienceLabel)})` : ''} — Mã vé: ${this.escapeHtml(ticket.qrCode)}
           </p>
           <img src="cid:${cid}" alt="Mã QR vé ${this.escapeHtml(ticket.seatLabel)}" width="180" height="180" style="display: block; margin: 8px auto; border: 1px solid #e2e8f0; padding: 4px; background: #ffffff;" />
         </div>
@@ -197,6 +199,11 @@ export class MailService {
             <p style="margin-top: 0; font-size: 13px; color: #4b5563;">
               Vui lòng xuất trình mã QR bên dưới cho nhân viên soát vé trước giờ chiếu.
             </p>
+            ${
+              payload.tickets.some((ticket) => ticket.audienceLabel)
+                ? '<p style="font-size: 13px; color: #b45309;">Đơn có vé học sinh, sinh viên hoặc trẻ em. Hãy mang theo thẻ hoặc giấy tờ có ngày sinh, nhân viên sẽ kiểm tra khi vào phòng chiếu.</p>'
+                : ''
+            }
             ${ticketCardsHtml.join('')}
             <p style="margin: 20px 0 0 0; font-size: 13px; color: #4b5563;">
               Không thấy mã QR? <a href="${this.escapeHtml(this.getFrontendUrl() + payload.orderPath)}" style="color: #b91c1c;">Mở vé trên CinePulse</a>

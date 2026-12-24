@@ -15,6 +15,10 @@ import {
   EBookingStatus,
   ESeatHoldStatus,
 } from '../../booking/enums/booking.enum';
+import {
+  AUDIENCE_LABELS,
+  EAudienceType,
+} from '../../pricing/enums/pricing.enum';
 import { SeatGateway } from '../../booking/seat.gateway';
 import { MailService } from '../../mails/mail.service';
 import { ENotificationType } from '../../notification/enums/notification.enum';
@@ -513,6 +517,10 @@ export class PaymentSettlementService {
           seatLabel: t.seat
             ? t.seat.label || `${t.seat.row}${t.seat.number}`
             : `#${t.seatId}`,
+          audienceLabel:
+            t.audienceType === EAudienceType.ADULT
+              ? null
+              : AUDIENCE_LABELS[t.audienceType],
         }));
 
       await this.mailService.sendBookingConfirmationEmail({

@@ -11,6 +11,7 @@ import { Booking } from '../booking/entities/booking.entity';
 import { EBookingStatus } from '../booking/enums/booking.enum';
 import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 import { EUserRole, EUserStatus } from '../users/enums/user.enum';
+import { EAudienceType } from '../pricing/enums/pricing.enum';
 import { TicketPrice } from './entities/ticket-price.entity';
 import { Ticket } from './entities/ticket.entity';
 import { ETicketStatus } from './enums/ticket.enum';
@@ -218,6 +219,7 @@ describe('TicketService (Online Check-in & IDOR)', () => {
         isCheckedIn: false,
         checkedInAt: null as Date | null,
         checkedInByStaffId: null as number | null,
+        audienceType: EAudienceType.ADULT,
         status: ETicketStatus.ACTIVE,
       };
 
@@ -254,6 +256,37 @@ describe('TicketService (Online Check-in & IDOR)', () => {
         'notification.create',
         expect.objectContaining({ userId: 10 }),
       );
+    });
+  });
+
+  describe('student and child tickets', () => {
+    const start = new Date(Date.now() + 10 * 60 * 1000);
+    const useTicket = (): Record<string, unknown> => {
+      const ticket = {
+        id: 1, bookingId: 12, showtimeId: 7, status: ETicketStatus.ACTIVE, audienceType: EAudienceType.STUDENT,
+      };
+      const rows = new Map<unknown, unknown>([
+        [Ticket, ticket],
+        [Booking, { id: 12, status: EBookingStatus.PAID }],
+        [Showtime, { id: 7, status: EShowtimeStatus.SCHEDULED, publicStartTime: start, movieEndTime: new Date(start.getTime() + 7_200_000), room: { cinemaId: 1 } }],
+      ]);
+      txManagerMock.findOne.mockImplementation((entity: unknown) => Promise.resolve(rows.get(entity) ?? null));
+      return ticket;
+    };
+
+    it('asks staff to check the card first and keeps the ticket unused', async () => {
+      const ticket = useTicket();
+      await expect(service.checkInByQrCode('TKT-S', 99, {})).rejects.toMatchObject({
+        response: { error: { code: 'ID_CHECK_REQUIRED' } },
+      });
+      expect(ticket.status).toBe(ETicketStatus.ACTIVE);
+    });
+
+    it('lets the customer in once staff confirm the card', async () => {
+      const ticket = useTicket();
+      ticketRepoMock.findOne.mockResolvedValue({ ...ticket, booking: {} });
+      await expect(service.checkInByQrCode('TKT-S', 99, { isIdChecked: true })).resolves.toMatchObject({ success: true });
+      expect(ticket.status).toBe(ETicketStatus.USED);
     });
   });
 

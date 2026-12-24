@@ -1,6 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  JoinColumn,
+  CreateDateColumn,
+  Index,
+} from 'typeorm';
 import { Booking } from '../../booking/entities/booking.entity';
 import { Seat } from '../../cinema/entities/seat.entity';
+import { EAudienceType } from '../../pricing/enums/pricing.enum';
 import { TicketPrice } from './ticket-price.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { ETicketStatus } from '../enums/ticket.enum';
@@ -38,6 +47,14 @@ export class Ticket {
 
   @Column()
   price: number;
+
+  @Column({
+    type: 'enum',
+    enum: EAudienceType,
+    enumName: 'audience_type_enum',
+    default: EAudienceType.ADULT,
+  })
+  audienceType: EAudienceType;
 
   @Column({ default: false })
   isCheckedIn: boolean;
