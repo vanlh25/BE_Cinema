@@ -12,7 +12,7 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { Cinema } from '../cinema/entities/cinema.entity';
 import { ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { Movie } from '../movie/entities/movie.entity';
-import { EMovieStatus } from '../movie/enums/movie.enum';
+import { EAgeRating, EMovieStatus } from '../movie/enums/movie.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
 import { RedisService } from '../redis/redis.service';
@@ -24,6 +24,7 @@ const HOME_CACHE_TTL_SECONDS = 60;
 // Lấy dư để còn đủ mã hiển thị sau khi loại các mã đã hết lượt
 const HOME_PROMOTION_CANDIDATES = 20;
 const HOME_PROMOTION_LIMIT = 4;
+const BEST_SELLER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
 
@@ -31,6 +32,7 @@ export interface IHomeMovieItem {
   id: number;
   title: string;
   genre: string;
+  ageRating: EAgeRating;
   durationMinutes: number;
   director: string;
   cast: string;
@@ -80,6 +82,8 @@ export interface IHomePageData {
   upcomingShowtimes: IHomeShowtimeItem[];
   activePromotions: IHomePromotionItem[];
   audiencePick: IHomeMovieItem | null;
+  // Phim nổi bật được chọn theo số vé bán trong 7 ngày, hay chỉ là phim mới nhất vì chưa bán được vé
+  isBestSeller: boolean;
 }
 
 @Injectable()
@@ -142,6 +146,7 @@ export class HomeService {
       todayShowtimes,
       upcomingShowtimes,
       activePromotions,
+      bestSeller,
     ] = await Promise.all([
       this.movieRepository.findAndCount({
         where: { status: EMovieStatus.NOW_SHOWING },
@@ -187,12 +192,14 @@ export class HomeService {
         order: { endDate: 'ASC' },
         take: HOME_PROMOTION_CANDIDATES,
       }),
+      this.findBestSeller(now),
     ]);
 
     const formatMovie = (movie: Movie): IHomeMovieItem => ({
       id: movie.id,
       title: movie.title,
       genre: movie.genre,
+      ageRating: movie.ageRating,
       durationMinutes: movie.durationMinutes,
       director: movie.director,
       cast: movie.cast,
@@ -241,6 +248,8 @@ export class HomeService {
         : null,
     });
 
+    const featured = bestSeller ?? nowShowing[0] ?? null;
+
     const data: IHomePageData = {
       nowShowing: nowShowing.map(formatMovie),
       comingSoon: comingSoon.map(formatMovie),
@@ -258,7 +267,8 @@ export class HomeService {
         )
         .slice(0, HOME_PROMOTION_LIMIT)
         .map(formatPromotion),
-      audiencePick: nowShowing.length > 0 ? formatMovie(nowShowing[0]) : null,
+      audiencePick: featured ? formatMovie(featured) : null,
+      isBestSeller: bestSeller !== null,
     };
 
     // Bước 4: Ghi cache Redis TTL 60 giây (bỏ qua nếu Redis tạm lỗi để không ảnh hưởng response)
@@ -275,5 +285,25 @@ export class HomeService {
     }
 
     return new ApiResponse(true, 'Lấy dữ liệu trang chủ thành công', data);
+  }
+
+  /** Phim đang chiếu bán được nhiều vé nhất 7 ngày qua; null khi chưa bán được vé nào. */
+  private findBestSeller(now: Date): Promise<Movie | null> {
+    return this.movieRepository
+      .createQueryBuilder('movie')
+      .where('movie.status = :nowShowing', {
+        nowShowing: EMovieStatus.NOW_SHOWING,
+      })
+      .andWhere(
+        `movie.id = (
+          SELECT s."movieId" FROM "tickets" t
+          JOIN "showtimes" s ON s."id" = t."showtimeId"
+          JOIN "movies" m ON m."id" = s."movieId" AND m."status" = :nowShowing
+          WHERE t."status" <> 'CANCELLED' AND t."createdAt" >= :since
+          GROUP BY s."movieId" ORDER BY COUNT(*) DESC, s."movieId" DESC LIMIT 1
+        )`,
+        { since: new Date(now.getTime() - BEST_SELLER_WINDOW_MS) },
+      )
+      .getOne();
   }
 }
