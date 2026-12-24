@@ -3,7 +3,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 import { SEED_CONCESSIONS, SEED_MOVIES } from './data/seed-catalog';
 
 const BCRYPT_ROUNDS = 10;
-const SEED_PASSWORD_PLAIN = 'Cinema@123';
+const SEED_PASSWORD_PLAIN = '123456';
 
 interface ISeedUser {
   fullName: string;
