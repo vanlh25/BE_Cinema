@@ -102,56 +102,52 @@ export class PaymentController {
   // ─── RETURN URL REDIRECTS ─────────────────────────────────────────────
 
   @Get('vnpay/return')
-  handleVnpayReturn(
-    @Query('vnp_TxnRef') bookingCode: string,
+  async handleVnpayReturn(
+    @Query() query: VnpayQueryParams,
     @Res() res: Response,
-  ): void {
-    const encoded = encodeURIComponent(bookingCode ?? '');
-    res.redirect(
-      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
-    );
+  ): Promise<void> {
+    this.redirectToResult(res, await this.paymentService.handleVnpayReturn(query));
   }
 
   @Get('momo/return')
-  handleMoMoReturn(
-    @Query('orderId') bookingCode: string,
+  async handleMoMoReturn(
+    @Query('orderId') orderCode: string,
     @Res() res: Response,
-  ): void {
-    const encoded = encodeURIComponent(bookingCode ?? '');
-    res.redirect(
-      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+  ): Promise<void> {
+    this.redirectToResult(
+      res,
+      await this.paymentService.handleMomoReturn(orderCode ?? ''),
     );
   }
 
   @Get('paypal/capture')
   async handlePayPalCapture(
-    @Query('bookingCode') bookingCode: string,
+    @Query('orderCode') orderCode: string,
     @Query('token') paypalToken: string,
     @Res() res: Response,
   ): Promise<void> {
-    await this.paymentService.capturePayPalOrder(
-      bookingCode ?? '',
-      paypalToken,
-    );
-    const encoded = encodeURIComponent(bookingCode ?? '');
-    res.redirect(
-      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+    this.redirectToResult(
+      res,
+      await this.paymentService.handlePaypalReturn(orderCode ?? '', paypalToken),
     );
   }
 
   @Get('paypal/cancel')
   async handlePayPalCancel(
-    @Query('bookingCode') bookingCode: string,
+    @Query('orderCode') orderCode: string,
     @Query('token') paypalToken: string,
     @Res() res: Response,
   ): Promise<void> {
-    await this.paymentService.cancelPayPalOrder(
-      bookingCode ?? '',
-      paypalToken,
+    this.redirectToResult(
+      res,
+      await this.paymentService.handlePaypalCancel(orderCode ?? '', paypalToken),
     );
-    const encoded = encodeURIComponent(bookingCode ?? '');
+  }
+
+  /** Trang kết quả tự đọc trạng thái thật nên URL chỉ mang mã đơn. */
+  private redirectToResult(res: Response, bookingCode: string): void {
     res.redirect(
-      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encoded}`,
+      `${this.getPrimaryFrontendUrl()}/booking/payment-result?bookingCode=${encodeURIComponent(bookingCode)}`,
     );
   }
 

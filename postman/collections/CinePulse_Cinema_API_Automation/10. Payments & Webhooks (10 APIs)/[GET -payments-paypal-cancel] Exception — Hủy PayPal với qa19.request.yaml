@@ -1,6 +1,6 @@
 $kind: http-request
 name: "[GET /payments/paypal/cancel] Exception — Hủy PayPal với mã đơn lạ"
-url: "{{baseUrl}}/payments/paypal/cancel?bookingCode=KHONG-TON-TAI&token=abc"
+url: "{{baseUrl}}/payments/paypal/cancel?orderCode=KHONG-TON-TAI&token=abc"
 method: GET
 auth:
   type: noauth

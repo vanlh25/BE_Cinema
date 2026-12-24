@@ -12,6 +12,8 @@ import { Seat } from '../cinema/entities/seat.entity';
 import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { ENotificationType } from '../notification/enums/notification.enum';
+import { PaymentTransaction } from '../payment/entities/payment-transaction.entity';
+import { EPaymentStatus } from '../payment/enums/payment.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
 import { RedisService } from '../redis/redis.service';
@@ -56,6 +58,14 @@ export interface IShowtimeSeatsResponse {
   bookedSeatIds: number[];
   allUnavailableSeatIds: number[];
 }
+
+// Khoản tiền đã nhận nhưng phải trả lại, không kèm link hay dữ liệu nội bộ của cổng
+export type PendingRefund = Pick<
+  PaymentTransaction,
+  'id' | 'method' | 'amount' | 'receivedAmount' | 'refundReason' | 'paidAt'
+>;
+
+export type BookingDetail = Booking & { pendingRefunds: PendingRefund[] };
 
 export interface IUpdateConcessionsResponse {
   ticketTotal: number;
@@ -167,14 +177,26 @@ export class BookingService {
     userId: number,
     dto: HoldSeatsDto,
   ): Promise<void> {
+    const now = new Date();
     const activeHolds = await this.seatHoldRepository.find({
-      where: {
-        showtimeId: dto.showtimeId,
-        userId,
-        status: ESeatHoldStatus.HOLDING,
-        expiredAt: MoreThan(new Date()),
-      },
-      select: ['seatId'],
+      where: [
+        {
+          showtimeId: dto.showtimeId,
+          userId,
+          status: ESeatHoldStatus.HOLDING,
+          expiredAt: MoreThan(now),
+        },
+        // Ghế của đơn online chưa trả tiền vẫn đang chiếm chỗ; đơn tại quầy không tính cho nhân viên
+        {
+          showtimeId: dto.showtimeId,
+          userId,
+          status: ESeatHoldStatus.CONFIRMED,
+          booking: {
+            status: EBookingStatus.PENDING,
+            source: EBookingSource.ONLINE,
+          },
+        },
+      ],
     });
     // Gộp ghế đang giữ với ghế mới để việc giữ lại ghế cũ không bị tính hai lần
     const totalSeatIds = new Set([
@@ -341,6 +363,7 @@ export class BookingService {
    * @param dto Thông tin ghế, bắp nước, mã giảm giá và điểm tích lũy
    * @param staffId ID nhân viên bán tại quầy (nếu có)
    * @returns Đơn đặt vé mới ở trạng thái PENDING kèm hạn thanh toán 5 phút
+   * @throws CustomException (409) Khi khách còn một đơn online đang chờ thanh toán
    */
   async createBooking(
     userId: number | null,
@@ -383,7 +406,11 @@ export class BookingService {
 
     // Bước 3: Tính tiền vé từ DB theo múi giờ Việt Nam (1 truy vấn batch, không N+1)
     const dayType = this.getVietnamDayType(showtime.publicStartTime);
-    const ticketTotal = await this.calculateTicketTotal(seats, dayType);
+    const ticketPrice = await this.findTicketPrice(
+      showtime.room.roomType,
+      dayType,
+    );
+    const ticketTotal = ticketPrice.price * seats.length;
 
     // Bước 4: Nạp giá bắp nước và kiểm tra tài khoản sử dụng điểm
     const { concessionItems } = await this.prepareConcessionItems(
@@ -452,6 +479,11 @@ export class BookingService {
     await queryRunner.startTransaction();
 
     try {
+      // Khách tự đặt chỉ được có một đơn chờ; nhân viên bán cho nhiều khách nên không giới hạn
+      if (userId && !staffId) {
+        await this.assertNoPendingOrder(queryRunner.manager, userId);
+      }
+
       // 5a. Áp mã khuyến mãi nếu khách nhập (kiểm tra ngày VN, ràng buộc phim và tăng usedCount atomic)
       let promotionDiscount = 0;
       let promotionId: number | undefined;
@@ -540,6 +572,9 @@ export class BookingService {
           bookingId: savedBooking.id,
           status: ESeatHoldStatus.CONFIRMED,
           expiredAt,
+          // Chốt giá ngay lúc này, admin đổi bảng giá sau đó không ảnh hưởng đơn
+          price: ticketPrice.price,
+          ticketPriceId: ticketPrice.id,
         },
       );
 
@@ -787,7 +822,7 @@ export class BookingService {
   async getBookingDetail(
     bookingId: number,
     currentUser: IAuthenticatedUser,
-  ): Promise<ApiResponse<Booking>> {
+  ): Promise<ApiResponse<BookingDetail>> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId },
       relations: [
@@ -830,7 +865,24 @@ export class BookingService {
       );
     }
 
-    return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', booking);
+    const pendingRefunds = await this.dataSource
+      .getRepository(PaymentTransaction)
+      .find({
+        where: { bookingId, status: EPaymentStatus.REFUND_PENDING },
+        select: [
+          'id',
+          'method',
+          'amount',
+          'receivedAmount',
+          'refundReason',
+          'paidAt',
+        ],
+        order: { id: 'ASC' },
+      });
+    return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', {
+      ...booking,
+      pendingRefunds,
+    });
   }
 
   /**
@@ -1074,12 +1126,10 @@ export class BookingService {
         );
       }
 
-      // Tính lại tiền vé chính xác trực tiếp từ ghế và bảng giá (tránh sai lệch nếu tổng tiền cũ từng bị clamp về 0)
-      const dayType = this.getVietnamDayType(showtime.publicStartTime);
-      const seatsInBooking = seatHolds.map((hold) => hold.seat);
-      const ticketTotal = await this.calculateTicketTotal(
-        seatsInBooking,
-        dayType,
+      // Tiền vé lấy từ giá đã chốt trên từng ghế, không suy ngược từ tổng tiền vì tổng có thể đã bị kẹp về 0
+      const ticketTotal = await this.sumLockedTicketPrices(
+        seatHolds,
+        showtime.publicStartTime,
       );
 
       // Điều chỉnh tồn kho bắp nước theo delta giữa danh sách cũ và danh sách mới
@@ -1398,50 +1448,69 @@ export class BookingService {
       : EDayType.WEEKDAY;
   }
 
-  private async calculateTicketTotal(
-    seats: Seat[],
-    dayType: EDayType,
-  ): Promise<number> {
-    const roomTypes = [
-      ...new Set(
-        seats
-          .map((seat) => seat.room?.roomType)
-          .filter((rt): rt is ERoomType => Boolean(rt)),
-      ),
-    ];
+  /**
+   * Khóa dòng khách hàng rồi kiểm tra đơn online đang chờ, để hai yêu cầu song song không cùng tạo đơn.
+   *
+   * @throws CustomException (409) Khi khách còn một đơn chưa trả tiền và chưa hết hạn
+   */
+  private async assertNoPendingOrder(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<void> {
+    await manager.findOne(User, {
+      where: { id: userId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    const pendingOrder = await manager.findOne(Booking, {
+      where: {
+        userId,
+        source: EBookingSource.ONLINE,
+        status: EBookingStatus.PENDING,
+        expiredAt: MoreThan(new Date()),
+      },
+    });
+    if (pendingOrder) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'PENDING_BOOKING_EXISTS',
+        `Bạn còn đơn ${pendingOrder.bookingCode} đang chờ thanh toán. Hãy thanh toán hoặc hủy đơn đó trước khi đặt đơn mới`,
+      );
+    }
+  }
 
-    if (roomTypes.length === 0) {
+  private async findTicketPrice(
+    roomType: ERoomType,
+    dayType: EDayType,
+  ): Promise<TicketPrice> {
+    const ticketPrice = await this.ticketPriceRepository.findOne({
+      where: { roomType, dayType },
+    });
+    if (!ticketPrice) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'TICKET_PRICE_NOT_FOUND',
-        'Không xác định được loại phòng chiếu để tính giá vé',
+        'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
       );
     }
+    return ticketPrice;
+  }
 
-    // Truy vấn batch bảng giá cho tất cả loại phòng liên quan thay vì query lặp theo từng ghế
-    const ticketPrices = await this.ticketPriceRepository.find({
-      where: {
-        roomType: In(roomTypes),
-        dayType,
-      },
-    });
-    const priceByRoomType = new Map<ERoomType, number>(
-      ticketPrices.map((tp) => [tp.roomType, tp.price]),
-    );
-
+  /** Cộng giá đã chốt của từng ghế; đơn tạo trước khi có cột giá thì đọc lại bảng giá. */
+  private async sumLockedTicketPrices(
+    seatHolds: SeatHold[],
+    startTime: Date,
+  ): Promise<number> {
     let total = 0;
-    for (const seat of seats) {
-      const price = priceByRoomType.get(seat.room.roomType);
-      if (price === undefined) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'TICKET_PRICE_NOT_FOUND',
-          'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
-        );
-      }
-      total += price;
+    for (const hold of seatHolds) {
+      total +=
+        hold.price ??
+        (
+          await this.findTicketPrice(
+            hold.seat.room.roomType,
+            this.getVietnamDayType(startTime),
+          )
+        ).price;
     }
-
     return total;
   }
 

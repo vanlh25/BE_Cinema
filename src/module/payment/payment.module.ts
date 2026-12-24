@@ -5,17 +5,20 @@ import { Booking } from '../booking/entities/booking.entity';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import { MailModule } from '../mails/mail.module';
 import { TicketModule } from '../ticket/ticket.module';
+import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { Payment } from './entities/payment.entity';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
 import { RefundService } from './services/refund.service';
 import { MomoService } from './services/momo.service';
+import { PaymentReconcileService } from './services/payment-reconcile.service';
+import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
 import { VnpayService } from './services/vnpay.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Payment, Booking, SeatHold]),
+    TypeOrmModule.forFeature([Payment, PaymentTransaction, Booking, SeatHold]),
     TicketModule,
     forwardRef(() => BookingModule),
     MailModule,
@@ -23,6 +26,8 @@ import { VnpayService } from './services/vnpay.service';
   controllers: [PaymentController],
   providers: [
     PaymentService,
+    PaymentSettlementService,
+    PaymentReconcileService,
     MomoService,
     VnpayService,
     PaypalService,

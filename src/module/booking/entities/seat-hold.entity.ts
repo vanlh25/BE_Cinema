@@ -3,6 +3,7 @@ import { ESeatHoldStatus } from '../enums/booking.enum';
 import { Booking } from './booking.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Seat } from '../../cinema/entities/seat.entity';
+import { TicketPrice } from '../../ticket/entities/ticket-price.entity';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('seat_holds')
@@ -37,6 +38,18 @@ export class SeatHold {
   @Index()
   @Column({ type: 'enum', enum: ESeatHoldStatus, default: ESeatHoldStatus.HOLDING })
   status: ESeatHoldStatus;
+
+  // Giá vé chốt lúc tạo đơn; để trống khi ghế mới chỉ đang được giữ
+  @Column({ type: 'integer', nullable: true })
+  price: number | null;
+
+  @Index()
+  @Column({ type: 'integer', nullable: true })
+  ticketPriceId: number | null;
+
+  @ManyToOne(() => TicketPrice, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'ticketPriceId' })
+  ticketPrice: TicketPrice | null;
 
   @ManyToOne(() => Booking, (booking) => booking.seatHolds, { nullable: true })
   @JoinColumn({ name: 'bookingId' })

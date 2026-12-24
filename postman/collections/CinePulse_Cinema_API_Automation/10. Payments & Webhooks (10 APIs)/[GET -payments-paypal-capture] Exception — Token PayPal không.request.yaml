@@ -1,6 +1,6 @@
 $kind: http-request
 name: "[GET /payments/paypal/capture] Exception — Token PayPal không hợp lệ vẫn redirect an toàn 302 (không crash 500)"
-url: "{{baseUrl}}/payments/paypal/capture?bookingCode={{qaBookingCode}}&token=FAKE_TOKEN"
+url: "{{baseUrl}}/payments/paypal/capture?orderCode={{qaBookingCode}}&token=FAKE_TOKEN"
 method: GET
 auth:
   type: noauth

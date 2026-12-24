@@ -45,6 +45,8 @@ export const ENV_VARS = {
   VNP_URL: 'VNP_URL',
   VNP_RETURN_URL: 'VNP_RETURN_URL',
   VNP_IPN_URL: 'VNP_IPN_URL',
+  // Không bắt buộc, mặc định là địa chỉ tra cứu của môi trường thử nghiệm
+  VNP_API_URL: 'VNP_API_URL',
 
   // PayPal Sandbox
   PAYPAL_CLIENT_ID: 'PAYPAL_CLIENT_ID',

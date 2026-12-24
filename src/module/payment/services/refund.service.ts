@@ -12,12 +12,9 @@ import { Ticket } from '../../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../../ticket/enums/ticket.enum';
 import { User } from '../../users/entities/user.entity';
 import { LOYALTY_EARN_RATE } from '../constants/loyalty.constants';
+import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
-import {
-  EPaymentChannel,
-  EPaymentMethod,
-  EPaymentStatus,
-} from '../enums/payment.enum';
+import { EPaymentStatus, ERefundReason } from '../enums/payment.enum';
 import { restoreBookingResources } from '../utils/restore-booking-resources';
 
 // Số đơn tối đa xử lý trong một lượt quét để transaction không dồn quá lâu
@@ -35,79 +32,6 @@ export class RefundService {
     private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
-
-  /**
-   * Ghi nhận tiền đã thu cho một đơn đã hủy hoặc hết hạn để đối soát và hoàn lại,
-   * thay vì bỏ qua callback khiến khách mất tiền mà không có dấu vết.
-   *
-   * @param bookingId Đơn nhận được tiền trễ
-   * @param method Cổng đã thu tiền
-   * @param transactionCode Mã giao dịch của cổng
-   */
-  async recordLatePayment(
-    bookingId: number,
-    method: EPaymentMethod,
-    transactionCode: string,
-  ): Promise<void> {
-    const booking = await this.dataSource.transaction(async (manager) => {
-      const locked = await manager.findOne(Booking, {
-        where: { id: bookingId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (
-        !locked ||
-        (locked.status !== EBookingStatus.CANCELLED &&
-          locked.status !== EBookingStatus.EXPIRED)
-      ) {
-        return null;
-      }
-
-      const payment = await manager.findOne(Payment, {
-        where: { bookingId },
-      });
-      // Callback lặp lại: giao dịch đã được ghi nhận từ lần trước
-      if (
-        payment?.status === EPaymentStatus.SUCCESS ||
-        payment?.status === EPaymentStatus.REFUND_PENDING
-      ) {
-        return null;
-      }
-
-      const received = {
-        status: EPaymentStatus.REFUND_PENDING,
-        method,
-        amount: locked.totalAmount,
-        transactionCode: `TXN-${transactionCode}`,
-        paymentDate: new Date(),
-      };
-      if (payment) {
-        await manager.update(Payment, { id: payment.id }, received);
-      } else {
-        await manager.save(
-          Payment,
-          manager.create(Payment, {
-            ...received,
-            bookingId,
-            channel: EPaymentChannel.ONLINE,
-          }),
-        );
-      }
-      return locked;
-    });
-
-    if (!booking) {
-      return;
-    }
-
-    this.logger.error(
-      `Đơn ${booking.bookingCode} đã ${booking.status} nhưng vẫn nhận được tiền qua ${method}: cần hoàn tiền`,
-    );
-    this.notify(
-      booking,
-      'Thanh toán cần hoàn tiền',
-      `Chúng tôi đã nhận tiền cho đơn ${booking.bookingCode} sau khi đơn bị hủy. Số tiền sẽ được hoàn lại cho bạn.`,
-    );
-  }
 
   @OnEvent('showtime.cancelled')
   async handleShowtimeCancelled(payload: { showtimeId: number }): Promise<void> {
@@ -191,6 +115,15 @@ export class RefundService {
           status: wasPaid
             ? EPaymentStatus.REFUND_PENDING
             : EPaymentStatus.FAILED,
+        },
+      );
+      // Tiền trả qua cổng cũng chuyển sang chờ hoàn, nơi còn giữ mã giao dịch để đối soát
+      await manager.update(
+        PaymentTransaction,
+        { bookingId, status: EPaymentStatus.SUCCESS },
+        {
+          status: EPaymentStatus.REFUND_PENDING,
+          refundReason: ERefundReason.SHOWTIME_CANCELLED,
         },
       );
       const seatIds = await restoreBookingResources(manager, booking);

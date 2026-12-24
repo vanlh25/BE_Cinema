@@ -1,6 +1,6 @@
 $kind: http-request
 name: "[GET /payments/paypal/capture] Exception — Token PayPal giả không làm đơn thành PAID"
-url: "{{baseUrl}}/payments/paypal/capture?bookingCode=KHONG-TON-TAI&token=abc"
+url: "{{baseUrl}}/payments/paypal/capture?orderCode=KHONG-TON-TAI&token=abc"
 method: GET
 auth:
   type: noauth

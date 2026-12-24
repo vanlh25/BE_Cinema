@@ -102,6 +102,41 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     service = module.get<TicketService>(TicketService);
   });
 
+  describe('locked ticket price', () => {
+    const issue = (hold: object) => {
+      txManagerMock.find
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ seatId: 1, seat: { room: { roomType: 'standard' } }, ...hold }])
+        .mockResolvedValueOnce([{ id: 9, roomType: 'standard', price: 120000 }]);
+      txManagerMock.findOne.mockResolvedValue({ publicStartTime: new Date() });
+      return service.generateTicketsWithManager(
+        txManagerMock as unknown as EntityManager,
+        { id: 1, showtimeId: 2 } as Booking,
+      );
+    };
+
+    it('uses the price stored on the seat, not the current price table', async () => {
+      await expect(issue({ price: 80000, ticketPriceId: 6 })).resolves.toMatchObject([
+        { price: 80000, ticketPriceId: 6 },
+      ]);
+    });
+
+    it('falls back to the price table for orders made before prices were stored', async () => {
+      await expect(issue({ price: null, ticketPriceId: null })).resolves.toMatchObject([
+        { price: 120000, ticketPriceId: 9 },
+      ]);
+    });
+
+    it('refuses to delete a price that a pending order still needs', async () => {
+      ticketPriceRepoMock.findOne.mockResolvedValue({ id: 6 });
+      const count = jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+      const remove = jest.fn();
+      Object.assign(txManagerMock, { count, delete: remove });
+      await expect(service.deleteTicketPrice(6)).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      expect(remove).not.toHaveBeenCalled();
+    });
+  });
+
   describe('checkInByQrCode', () => {
     it('chặn khi nhân viên quét nhầm mã đơn BK- thay vì mã vé TKT-', async () => {
       await expect(service.checkInByQrCode('BK-12345', 99)).rejects.toMatchObject(
