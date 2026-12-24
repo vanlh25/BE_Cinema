@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import { RedisService } from '../redis/redis.service';
+import { ShowtimeImpactService } from '../showtime/showtime-impact.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { CinemaService } from './cinema.service';
@@ -26,6 +27,13 @@ describe('CinemaService - updateSeatStatus', () => {
     where: jest.Mock;
     andWhere: jest.Mock;
     getCount: jest.Mock;
+  };
+
+  const impactMock = {
+    findUpcoming: jest.fn(),
+    assertCancelConfirmed: jest.fn(),
+    cancelInTransaction: jest.fn(),
+    announceCancelled: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -64,6 +72,7 @@ describe('CinemaService - updateSeatStatus', () => {
         },
         { provide: getDataSourceToken(), useValue: {} },
         { provide: RedisService, useValue: { del: jest.fn() } },
+        { provide: ShowtimeImpactService, useValue: impactMock },
       ],
     }).compile();
 

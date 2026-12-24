@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import { Showtime } from '../showtime/entities/showtime.entity';
+import { ShowtimeModule } from '../showtime/showtime.module';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { CinemaController } from './cinema.controller';
 import { CinemaService } from './cinema.service';
@@ -21,6 +22,7 @@ import { Seat } from './entities/seat.entity';
       Ticket,
       SeatHold,
     ]),
+    ShowtimeModule,
   ],
   controllers: [CinemaController],
   providers: [CinemaService],

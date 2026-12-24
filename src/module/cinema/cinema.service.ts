@@ -8,6 +8,11 @@ import { ESeatHoldStatus } from '../booking/enums/booking.enum';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
+import {
+  IAffectedShowtime,
+  IImpactScope,
+  ShowtimeImpactService,
+} from '../showtime/showtime-impact.service';
 import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../ticket/enums/ticket.enum';
@@ -76,6 +81,7 @@ export class CinemaService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
+    private readonly impactService: ShowtimeImpactService,
   ) {}
 
   private toClientRoomType(roomType: ERoomType): ClientRoomType {
@@ -277,9 +283,21 @@ export class CinemaService {
     if (dto.address) cinema.address = dto.address.trim();
     if (dto.phone !== undefined) cinema.phone = dto.phone?.trim();
     if (dto.email !== undefined) cinema.email = dto.email?.trim();
+    const isSuspended =
+      dto.status !== undefined &&
+      dto.status !== ECinemaStatus.ACTIVE &&
+      cinema.status === ECinemaStatus.ACTIVE;
     if (dto.status !== undefined) cinema.status = dto.status;
 
-    const updated = await this.cinemaRepository.save(cinema);
+    const affected = isSuspended
+      ? await this.findSoldShowtimes({ cinemaId: id }, dto.isConfirmed)
+      : [];
+    const updated = await this.dataSource.transaction(async (manager) => {
+      const saved = await manager.save(Cinema, cinema);
+      await this.impactService.cancelInTransaction(manager, affected);
+      return saved;
+    });
+    this.impactService.announceCancelled(affected);
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Cập nhật rạp chiếu thành công', updated);
   }
@@ -424,6 +442,10 @@ export class CinemaService {
     }
 
     if (dto.name !== undefined) room.name = dto.name.trim();
+    const isSuspended =
+      dto.status !== undefined &&
+      dto.status !== ERoomStatus.ACTIVE &&
+      room.status === ERoomStatus.ACTIVE;
     if (dto.status !== undefined) room.status = dto.status;
 
     let needRegenerateSeats = false;
@@ -438,14 +460,19 @@ export class CinemaService {
       needRegenerateSeats = true;
     }
 
+    const affected = isSuspended
+      ? await this.findSoldShowtimes({ roomId }, dto.isConfirmed)
+      : [];
     const updated = await this.dataSource.transaction(async (manager) => {
       const savedRoom = await manager.save(Room, room);
+      await this.impactService.cancelInTransaction(manager, affected);
       if (needRegenerateSeats) {
         await this.generateSeatsWithManager(manager, savedRoom);
       }
       return savedRoom;
     });
 
+    this.impactService.announceCancelled(affected);
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Cập nhật phòng chiếu thành công', updated);
   }
@@ -604,6 +631,20 @@ export class CinemaService {
         : `Đã mở lại ghế ${label} để hoạt động`;
 
     return new ApiResponse(true, actionText, updated);
+  }
+
+  /**
+   * Suất đã có khách đặt khi ngưng rạp hoặc phòng. Suất chưa ai đặt giữ nguyên
+   * để bán tiếp khi mở lại, vì trong lúc ngưng hệ thống đã chặn đặt vé.
+   */
+  private async findSoldShowtimes(
+    scope: IImpactScope,
+    isConfirmed: boolean | undefined,
+  ): Promise<IAffectedShowtime[]> {
+    const upcoming = await this.impactService.findUpcoming(scope);
+    const sold = upcoming.filter((showtime) => showtime.orderCount > 0);
+    this.impactService.assertCancelConfirmed(sold, isConfirmed);
+    return sold;
   }
 
   private escapeLikePattern(value: string): string {

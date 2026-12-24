@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsNotEmpty } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsEnum, IsNotEmpty } from 'class-validator';
 import { ERoomType, ERoomStatus } from '../enums/cinema.enum';
 
 export class CreateRoomDto {
@@ -27,4 +27,9 @@ export class UpdateRoomDto {
   @IsEnum(ERoomStatus)
   @IsOptional()
   status?: ERoomStatus;
+
+  // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục
+  @IsOptional()
+  @IsBoolean()
+  isConfirmed?: boolean;
 }

@@ -1,5 +1,6 @@
 import {
   IsEmail,
+  IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsOptional,
@@ -60,6 +61,11 @@ export class UpdateCinemaDto {
   @IsEnum(ECinemaStatus)
   @IsOptional()
   status?: ECinemaStatus;
+
+  // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục
+  @IsOptional()
+  @IsBoolean()
+  isConfirmed?: boolean;
 }
 
 export class GetCinemasQueryDto extends PaginationQueryDto {
