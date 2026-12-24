@@ -10,11 +10,24 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
+import {
+  isGuest,
+  readGuestSessionId,
+  toSeatOwner,
+} from '../../core/security/guest/booking-actor';
+import type {
+  BookingActor,
+  IBookingActorRequest,
+} from '../../core/security/guest/booking-actor';
+import { CurrentActor } from '../../core/security/guest/booking-actor.decorator';
+import { BookingActorGuard } from '../../core/security/guest/booking-actor.guard';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import { Roles } from '../../core/security/roles/roles.decorator';
@@ -29,6 +42,7 @@ import {
   IUpdateConcessionsResponse,
 } from './booking.service';
 import {
+  ClaimGuestHoldDto,
   CreateBookingDto,
   GetBookingsQueryDto,
   HoldSeatsDto,
@@ -36,10 +50,14 @@ import {
 } from './dto/booking.dto';
 import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
 import { Booking } from './entities/booking.entity';
+import { GuestSessionService } from './guest-session.service';
 
 @Controller('bookings')
 export class BookingController {
-  constructor(private readonly bookingService: BookingService) {}
+  constructor(
+    private readonly bookingService: BookingService,
+    private readonly guestSessionService: GuestSessionService,
+  ) {}
 
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -53,46 +71,67 @@ export class BookingController {
   }
 
   @Post('hold-seats')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async holdSeats(
-    @Req() req: IAuthenticatedRequest,
+    @Req() req: IBookingActorRequest,
+    @Res({ passthrough: true }) res: Response,
     @Body() dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
-    return this.bookingService.holdSeats(req.user.id, dto);
+    // Khách giữ ghế lần đầu thì được cấp phiên riêng
+    const actor =
+      req.user ??
+      req.guest ??
+      (await this.guestSessionService.start(req.ip ?? 'unknown', res));
+    return this.bookingService.holdSeats(toSeatOwner(actor), dto);
   }
 
   @Post('release-seats')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async releaseSeats(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Body() dto: ReleaseSeatsDto,
   ): Promise<ApiResponse<null>> {
-    return this.bookingService.releaseSeats(req.user.id, dto);
+    return this.bookingService.releaseSeats(toSeatOwner(actor), dto);
   }
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   async createBooking(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Body() dto: CreateBookingDto,
   ): Promise<ApiResponse<Booking>> {
-    return this.bookingService.createBooking(req.user.id, dto);
+    return isGuest(actor)
+      ? this.bookingService.createBooking(null, dto, undefined, actor)
+      : this.bookingService.createBooking(actor.id, dto);
+  }
+
+  @Post('claim-guest-hold')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async claimGuestHold(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: ClaimGuestHoldDto,
+  ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
+    return this.bookingService.claimGuestHold(
+      { ...req.user, guestSessionId: readGuestSessionId(req) ?? undefined },
+      dto.showtimeId,
+    );
   }
 
   @Post('quote')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async quoteBooking(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Body() dto: CreateBookingDto,
   ): Promise<ApiResponse<IBookingQuote>> {
-    return this.bookingService.quoteBooking(req.user.id, dto);
+    return this.bookingService.quoteBooking(actor, dto);
   }
 
   @Post('staff/hold-seats')
@@ -126,13 +165,27 @@ export class BookingController {
   }
 
   @Get('showtime/:showtimeId/my-hold')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async getMyActiveHold(
-    @Req() req: IAuthenticatedRequest,
+    @Req() req: IBookingActorRequest,
     @Param('showtimeId', ParseIntPipe) showtimeId: number,
   ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
-    return this.bookingService.getMyActiveHold(req.user.id, showtimeId);
+    const actor = req.user ?? req.guest;
+    return this.bookingService.getMyActiveHold(
+      actor ? toSeatOwner(actor) : null,
+      showtimeId,
+    );
+  }
+
+  // Khách mất kết nối hoặc tải lại trang tìm được đơn vừa tạo
+  @Get('guest-pending')
+  @UseGuards(BookingActorGuard)
+  @HttpCode(HttpStatus.OK)
+  async getGuestPendingOrder(
+    @Req() req: IBookingActorRequest,
+  ): Promise<ApiResponse<Booking | null>> {
+    return this.bookingService.getGuestPendingOrder(readGuestSessionId(req));
   }
 
   @Get('my-bookings')
@@ -146,13 +199,13 @@ export class BookingController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async getBookingDetail(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('id', ParseIntPipe) id: number,
   ): Promise<ApiResponse<Booking>> {
-    return this.bookingService.getBookingDetail(id, req.user);
+    return this.bookingService.getBookingDetail(id, actor);
   }
 
   @Put(':id/concessions')
@@ -167,12 +220,12 @@ export class BookingController {
   }
 
   @Post(':id/cancel')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async cancelBooking(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('id', ParseIntPipe) id: number,
   ): Promise<ApiResponse<null>> {
-    return this.bookingService.cancelBooking(id, req.user);
+    return this.bookingService.cancelBooking(id, actor);
   }
 }
