@@ -36,7 +36,7 @@ describe('DatabaseSeedService', () => {
 
   it('tạo mới tài khoản Admin với mật khẩu hash bcrypt khi chưa tồn tại', async () => {
     mockConfigService.get.mockImplementation((key: string) => {
-      if (key === ENV_VARS.ADMIN_MAIL) return 'Admin@Example.com';
+      if (key === ENV_VARS.ADMIN_MAIL) return 'Admin@Gmail.com';
       if (key === ENV_VARS.ADMIN_PASSWORD) return 'secret_pass';
       return undefined;
     });
