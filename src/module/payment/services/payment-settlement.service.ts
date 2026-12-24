@@ -25,6 +25,7 @@ import {
   EPaymentStatus,
   ERefundReason,
 } from '../enums/payment.enum';
+import { openRefund } from '../utils/open-refund';
 import { restoreBookingResources } from '../utils/restore-booking-resources';
 
 // Kết quả ghi nhận một khoản tiền cổng báo đã thu
@@ -49,6 +50,8 @@ const REFUND_MESSAGES: Record<ERefundReason, (code: string) => string> = {
     `Số tiền bạn vừa trả không khớp với tổng tiền của đơn ${code}. Khoản này sẽ được hoàn lại cho bạn.`,
   [ERefundReason.SHOWTIME_CANCELLED]: (code) =>
     `Suất chiếu của đơn ${code} đã bị hủy. Tiền vé sẽ được hoàn lại cho bạn.`,
+  [ERefundReason.SCHEDULE_CHANGED]: (code) =>
+    `Tiền vé của đơn ${code} sẽ được hoàn lại cho bạn.`,
 };
 
 /**
@@ -104,7 +107,8 @@ export class PaymentSettlementService {
       }
       if (
         transaction.status === EPaymentStatus.SUCCESS ||
-        transaction.status === EPaymentStatus.REFUND_PENDING
+        transaction.status === EPaymentStatus.REFUND_PENDING ||
+        transaction.status === EPaymentStatus.REFUNDED
       ) {
         return { settlement: ESettlement.ALREADY_SETTLED } as const;
       }
@@ -132,6 +136,15 @@ export class PaymentSettlementService {
 
       // Bước 3: Tiền không dùng được cho đơn thì chỉ ghi nhận chờ hoàn, không động tới vé
       if (refundReason) {
+        await openRefund(manager, {
+          bookingId: booking.id,
+          paymentTransactionId: transaction.id,
+          method: transaction.method,
+          // Cổng không cho biết số thực nhận thì tạm ghi số tiền của link, quản lý đối chiếu lại
+          amount: receivedAmount || transaction.amount,
+          reason: refundReason,
+          paymentCode: gatewayTransactionCode,
+        });
         await this.markSummaryForRefund(
           manager,
           booking,
@@ -369,7 +382,12 @@ export class PaymentSettlementService {
     const summary = await manager.findOne(Payment, {
       where: { bookingId: booking.id },
     });
-    if (!summary || summary.status === EPaymentStatus.REFUND_PENDING) {
+    // Khoản đã hoàn trước đó giữ nguyên, khoản mới nằm ở danh sách hoàn tiền
+    if (
+      !summary ||
+      summary.status === EPaymentStatus.REFUND_PENDING ||
+      summary.status === EPaymentStatus.REFUNDED
+    ) {
       return;
     }
     await manager.update(

@@ -1,0 +1,74 @@
+import { EntityManager } from 'typeorm';
+import { Booking } from '../../booking/entities/booking.entity';
+import { EBookingStatus } from '../../booking/enums/booking.enum';
+import { Ticket } from '../../ticket/entities/ticket.entity';
+import { PaymentTransaction } from '../entities/payment-transaction.entity';
+import { Payment } from '../entities/payment.entity';
+import { Refund } from '../entities/refund.entity';
+import {
+  EPaymentMethod,
+  EPaymentStatus,
+  ERefundReason,
+} from '../enums/payment.enum';
+import { RefundService } from './refund.service';
+
+describe('RefundService.closeBooking', () => {
+  const rows = new Map<unknown, unknown>();
+  const manager = {
+    findOne: jest.fn((entity: unknown) => Promise.resolve(rows.get(entity) ?? null)),
+    find: jest.fn().mockResolvedValue([]),
+    update: jest.fn(),
+    save: jest.fn(),
+    create: jest.fn((_entity: unknown, data: unknown) => data),
+    createQueryBuilder: jest.fn(() => builder),
+  };
+  const builder = {
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    execute: jest.fn(),
+  };
+  const service = new RefundService(
+    ...([{}, {}, {}, {}, {}, {}] as unknown as ConstructorParameters<typeof RefundService>),
+  );
+  const booking = {
+    id: 1, userId: 9, status: EBookingStatus.PAID, totalAmount: 200000, pointsUsed: 0,
+  } as Booking;
+  const close = (order: Booking) =>
+    service.closeBooking(manager as unknown as EntityManager, order, ERefundReason.SHOWTIME_CANCELLED);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    rows.clear();
+    rows.set(Payment, { id: 7, method: EPaymentMethod.CASH, transactionCode: 'TXN-CASH' });
+  });
+
+  it('refunds the whole paid amount and links the gateway payment', async () => {
+    rows.set(Payment, { id: 7, method: EPaymentMethod.MOMO, transactionCode: 'TXN-1' });
+    rows.set(PaymentTransaction, { id: 5, gatewayTransactionCode: 'M1' });
+    await close(booking);
+    expect(manager.save).toHaveBeenCalledWith(Refund, expect.objectContaining({
+      amount: 200000, method: 'MOMO', paymentTransactionId: 5, paymentCode: 'M1',
+    }));
+  });
+
+  it('also refunds cash orders that never went through a gateway', async () => {
+    await close(booking);
+    expect(manager.save).toHaveBeenCalledWith(Refund, expect.objectContaining({
+      amount: 200000, method: 'CASH', paymentTransactionId: null,
+    }));
+  });
+
+  it('keeps checked-in tickets as history while still refunding the order', async () => {
+    await close(booking);
+    expect(manager.update).toHaveBeenCalledWith(Ticket, { bookingId: 1, status: 'ACTIVE' }, { status: 'CANCELLED' });
+    expect(manager.save).toHaveBeenCalled();
+  });
+
+  it('opens no refund for free or unpaid orders', async () => {
+    await close({ ...booking, totalAmount: 0 } as Booking);
+    expect(manager.update).toHaveBeenCalledWith(Payment, { id: 7 }, { status: EPaymentStatus.REFUNDED });
+    await close({ ...booking, status: EBookingStatus.PENDING } as Booking);
+    expect(manager.save).not.toHaveBeenCalled();
+  });
+});

@@ -601,10 +601,7 @@ export class PaymentService {
       this.logger.warn(`VNPay IPN: không tìm thấy giao dịch ${orderCode}`);
       return { RspCode: '01', Message: 'Order not found' };
     }
-    if (
-      transaction.status === EPaymentStatus.SUCCESS ||
-      transaction.status === EPaymentStatus.REFUND_PENDING
-    ) {
+    if (this.isSettled(transaction)) {
       return { RspCode: '02', Message: 'Order already confirmed' };
     }
 
@@ -694,6 +691,15 @@ export class PaymentService {
     return transaction;
   }
 
+  /** Khoản tiền này đã được ghi nhận, không xử lý lại. */
+  private isSettled(transaction: PaymentTransaction): boolean {
+    return (
+      transaction.status === EPaymentStatus.SUCCESS ||
+      transaction.status === EPaymentStatus.REFUND_PENDING ||
+      transaction.status === EPaymentStatus.REFUNDED
+    );
+  }
+
   /** Xử lý lần quay về; lỗi chỉ ghi log vì khách vẫn phải được đưa tới trang kết quả. */
   private async finishReturn(
     orderCode: string,
@@ -703,10 +709,7 @@ export class PaymentService {
     if (!transaction) {
       return orderCode;
     }
-    const isSettled =
-      transaction.status === EPaymentStatus.SUCCESS ||
-      transaction.status === EPaymentStatus.REFUND_PENDING;
-    if (!isSettled) {
+    if (!this.isSettled(transaction)) {
       try {
         await handle(transaction);
       } catch (error) {
