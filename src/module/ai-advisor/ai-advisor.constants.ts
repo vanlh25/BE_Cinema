@@ -12,6 +12,8 @@ export const MAX_HISTORY_CONTENT_LENGTH = 2000;
 
 export const USER_REQUESTS_PER_MINUTE = 5;
 export const USER_REQUESTS_PER_DAY = 50;
+// Khách chưa đăng nhập được ít lượt hơn vì chỉ nhận diện được theo IP
+export const GUEST_REQUESTS_PER_DAY = 20;
 export const MINUTE_SECONDS = 60;
 export const DAY_SECONDS = 24 * 60 * 60;
 

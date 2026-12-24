@@ -24,6 +24,7 @@ import {
 import {
   AI_MAX_OUTPUT_TOKENS,
   GEMINI_CLIENT,
+  GUEST_REQUESTS_PER_DAY,
   DAY_SECONDS,
   DEFAULT_AI_MODEL,
   MAX_SHOWTIMES_PER_SUGGESTION,
@@ -49,6 +50,12 @@ export interface ISuggestedMovie {
   showtimes: ISuggestedShowtime[];
 }
 
+// Người hỏi: có userId khi đã đăng nhập, khách vãng lai chỉ có IP
+export interface IAdvisorCaller {
+  userId?: number;
+  ip: string;
+}
+
 export interface IAdvisorReply {
   reply: string;
   suggestions: ISuggestedMovie[];
@@ -68,14 +75,14 @@ export class AiAdvisorService {
   /**
    * Trả lời một câu hỏi tư vấn phim dựa trên dữ liệu thật của rạp.
    *
-   * @param userId ID người hỏi lấy từ JWT, dùng để giới hạn số lượt
+   * @param caller Người hỏi (tài khoản hoặc IP của khách), dùng để giới hạn số lượt
    * @param dto Câu hỏi và lịch sử hội thoại gần nhất
    * @returns Câu trả lời kèm thẻ phim đã đối chiếu lại với cơ sở dữ liệu
-   * @throws CustomException (429) Khi hết lượt hỏi của tài khoản hoặc hết hạn mức Gemini
+   * @throws CustomException (429) Khi người hỏi hết lượt hoặc hết hạn mức Gemini
    * @throws CustomException (503) Khi chưa cấu hình hoặc dịch vụ AI gặp lỗi
    */
   async chat(
-    userId: number,
+    caller: IAdvisorCaller,
     dto: ChatRequestDto,
   ): Promise<ApiResponse<IAdvisorReply>> {
     // Bước 1: Chưa có key thì báo sớm, không trừ lượt của khách
@@ -83,8 +90,8 @@ export class AiAdvisorService {
       throw this.unavailable();
     }
 
-    // Bước 2: Giới hạn theo tài khoản để một người không dùng hết hạn mức chi phí
-    await this.assertQuota(userId);
+    // Bước 2: Giới hạn theo người hỏi để một người không dùng hết hạn mức chi phí
+    await this.assertQuota(caller);
 
     // Bước 3: Nạp phim và suất chiếu thật rồi gọi model
     const catalog = await this.catalogService.getCatalog();
@@ -97,9 +104,13 @@ export class AiAdvisorService {
     });
   }
 
-  private async assertQuota(userId: number): Promise<void> {
+  private async assertQuota({ userId, ip }: IAdvisorCaller): Promise<void> {
+    const isGuest = userId === undefined;
+    const owner = isGuest ? `guest:${ip}` : `${userId}`;
+    const dailyLimit = isGuest ? GUEST_REQUESTS_PER_DAY : USER_REQUESTS_PER_DAY;
+
     const perMinute = await this.redisService.incrementWithTtl(
-      `ai-advisor:minute:${userId}`,
+      `ai-advisor:minute:${owner}`,
       MINUTE_SECONDS,
     );
     if (perMinute > USER_REQUESTS_PER_MINUTE) {
@@ -111,14 +122,16 @@ export class AiAdvisorService {
     }
 
     const perDay = await this.redisService.incrementWithTtl(
-      `ai-advisor:day:${userId}`,
+      `ai-advisor:day:${owner}`,
       DAY_SECONDS,
     );
-    if (perDay > USER_REQUESTS_PER_DAY) {
+    if (perDay > dailyLimit) {
       throw new CustomException(
         HttpStatus.TOO_MANY_REQUESTS,
         'AI_DAILY_LIMIT',
-        'Bạn đã dùng hết lượt hỏi hôm nay, hẹn bạn vào ngày mai.',
+        isGuest
+          ? 'Bạn đã dùng hết lượt hỏi hôm nay. Đăng nhập để được hỏi thêm nhé.'
+          : 'Bạn đã dùng hết lượt hỏi hôm nay, hẹn bạn vào ngày mai.',
       );
     }
   }
