@@ -3,9 +3,9 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { Seat } from '../cinema/entities/seat.entity';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { PricingModule } from '../pricing/pricing.module';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { Showtime } from '../showtime/entities/showtime.entity';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { User } from '../users/entities/user.entity';
 import { BookingController } from './booking.controller';
@@ -24,13 +24,13 @@ import { SeatGateway } from './seat.gateway';
       SeatHold,
       Seat,
       Ticket,
-      TicketPrice,
       Showtime,
       ConcessionProduct,
       Promotion,
       User,
     ]),
     AuthModule,
+    PricingModule,
   ],
   controllers: [BookingController],
   providers: [BookingService, GuestSessionService, SeatGateway],
