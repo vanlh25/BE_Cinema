@@ -2,7 +2,7 @@ import * as bcrypt from 'bcrypt';
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
 const BCRYPT_ROUNDS = 10;
-const SEED_PASSWORD_PLAIN = 'Cinema@123';
+const SEED_PASSWORD_PLAIN = '123456';
 const TARGET_CUSTOMERS = 50;
 const STAFF_PER_CINEMA = 2;
 const HISTORY_DAYS = 180;
