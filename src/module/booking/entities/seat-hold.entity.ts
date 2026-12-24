@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, Unique, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  JoinColumn,
+  Unique,
+  Index,
+} from 'typeorm';
 import { ESeatHoldStatus } from '../enums/booking.enum';
 import { Booking } from './booking.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
@@ -26,8 +34,13 @@ export class SeatHold {
   seatId: number;
 
   @Index()
-  @Column()
-  userId: number;
+  @Column({ type: 'integer', nullable: true })
+  userId: number | null;
+
+  // Bản băm phiên khách khi người giữ chưa có tài khoản
+  @Index()
+  @Column({ type: 'varchar', length: 66, nullable: true })
+  guestSessionId: string | null;
 
   @Column({ type: 'timestamptz' })
   heldAt: Date;
@@ -36,7 +49,11 @@ export class SeatHold {
   expiredAt: Date;
 
   @Index()
-  @Column({ type: 'enum', enum: ESeatHoldStatus, default: ESeatHoldStatus.HOLDING })
+  @Column({
+    type: 'enum',
+    enum: ESeatHoldStatus,
+    default: ESeatHoldStatus.HOLDING,
+  })
   status: ESeatHoldStatus;
 
   // Giá vé chốt lúc tạo đơn; để trống khi ghế mới chỉ đang được giữ
@@ -63,7 +80,7 @@ export class SeatHold {
   @JoinColumn({ name: 'seatId' })
   seat: Seat;
 
-  @ManyToOne(() => User, (user) => user.seatHolds)
+  @ManyToOne(() => User, (user) => user.seatHolds, { nullable: true })
   @JoinColumn({ name: 'userId' })
-  user: User;
+  user: User | null;
 }
