@@ -533,6 +533,19 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     await this.client.eval(RELEASE_LOCK_LUA, 1, `lock:${lockKey}`, token);
   }
 
+  /**
+   * Tăng bộ đếm nguyên tử, TTL chỉ gán ở lần đầu nên cửa sổ không bị kéo dài.
+   */
+  async incrementWithTtl(key: string, ttlSeconds: number): Promise<number> {
+    const count = await this.client.eval(
+      INCREMENT_WITH_TTL_LUA,
+      1,
+      key,
+      String(ttlSeconds),
+    );
+    return Number(count) || 0;
+  }
+
   // ─── Generic Cache Methods ───────────────────────────────────────────
 
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {

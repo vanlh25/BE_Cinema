@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -8,7 +9,7 @@ import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Seat } from '../cinema/entities/seat.entity';
-import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
+import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
@@ -26,6 +27,7 @@ import {
   CreateBookingDto,
   HoldSeatsDto,
   ReleaseSeatsDto,
+  MAX_SEATS_PER_BOOKING,
 } from './dto/booking.dto';
 import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
 import { BookingConcession } from './entities/booking-concession.entity';
@@ -78,6 +80,8 @@ interface IComputedConcessionItem {
 
 const SEAT_HOLD_TTL_SECONDS = 300;
 const SEAT_HOLD_DURATION_MS = SEAT_HOLD_TTL_SECONDS * 1000;
+// Thời gian tối đa giữ khóa tuần tự hóa các yêu cầu giữ ghế của cùng một khách
+const SEAT_HOLD_LOCK_TTL_SECONDS = 10;
 const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
@@ -127,6 +131,66 @@ export class BookingService {
    * @throws CustomException (400/404/409) Khi suất chiếu không khả dụng, ghế sai phòng/bảo trì hoặc ghế đã bị giữ/bán
    */
   async holdSeats(
+    userId: number,
+    dto: HoldSeatsDto,
+  ): Promise<ApiResponse<IHoldSeatsResponse>> {
+    // Khóa theo khách + suất chiếu để hai request song song không cùng vượt qua giới hạn ghế
+    const lockKey = `seat-hold:${dto.showtimeId}:${userId}`;
+    const lockToken = randomUUID();
+    const isLocked = await this.redisService.acquireLock(
+      lockKey,
+      lockToken,
+      SEAT_HOLD_LOCK_TTL_SECONDS,
+    );
+    if (!isLocked) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_HOLD_IN_PROGRESS',
+        'Yêu cầu giữ ghế trước đang được xử lý, vui lòng thử lại',
+      );
+    }
+
+    try {
+      await this.assertSeatHoldLimit(userId, dto);
+      return await this.lockAndSaveSeats(userId, dto);
+    } finally {
+      await this.redisService.releaseLock(lockKey, lockToken);
+    }
+  }
+
+  /**
+   * Giới hạn tổng số ghế một khách đang giữ ở một suất chiếu, cộng dồn qua nhiều request.
+   *
+   * @throws CustomException (409) Khi tổng ghế đang giữ vượt quá MAX_SEATS_PER_BOOKING
+   */
+  private async assertSeatHoldLimit(
+    userId: number,
+    dto: HoldSeatsDto,
+  ): Promise<void> {
+    const activeHolds = await this.seatHoldRepository.find({
+      where: {
+        showtimeId: dto.showtimeId,
+        userId,
+        status: ESeatHoldStatus.HOLDING,
+        expiredAt: MoreThan(new Date()),
+      },
+      select: ['seatId'],
+    });
+    // Gộp ghế đang giữ với ghế mới để việc giữ lại ghế cũ không bị tính hai lần
+    const totalSeatIds = new Set([
+      ...activeHolds.map((hold) => hold.seatId),
+      ...dto.seatIds,
+    ]);
+    if (totalSeatIds.size > MAX_SEATS_PER_BOOKING) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_HOLD_LIMIT_EXCEEDED',
+        `Mỗi khách chỉ được giữ tối đa ${MAX_SEATS_PER_BOOKING} ghế cho một suất chiếu`,
+      );
+    }
+  }
+
+  private async lockAndSaveSeats(
     userId: number,
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
@@ -399,6 +463,7 @@ export class BookingService {
           showtime.movieId,
           ticketTotal + concessionTotal,
           now,
+          userId,
         );
         promotionId = promoResult.promotionId;
         promotionDiscount = promoResult.discountAmount;
@@ -1068,17 +1133,20 @@ export class BookingService {
         const availablePoints =
           lockedUser.loyaltyPoints + (booking.pointsUsed || 0);
 
+        const subTotal = ticketTotal + newConcessionTotal;
         if (redeemProduct) {
-          const pointsRequired = redeemProduct.price;
-          if (availablePoints < pointsRequired) {
+          const redeemed = this.resolvePointsDiscount(
+            subTotal,
+            Math.ceil(redeemProduct.price / LOYALTY_POINT_VALUE),
+          );
+          if (availablePoints < redeemed.pointsUsed) {
             throw new CustomException(
               HttpStatus.BAD_REQUEST,
               'INSUFFICIENT_POINTS',
               `Không đủ điểm để đổi "${redeemProduct.name}"`,
             );
           }
-          pointsUsed = pointsRequired;
-          pointsDiscountAmount = redeemProduct.price;
+          ({ pointsUsed, pointsDiscountAmount } = redeemed);
         } else if (dto.pointsToUse && dto.pointsToUse > 0) {
           if (availablePoints < dto.pointsToUse) {
             throw new CustomException(
@@ -1087,19 +1155,10 @@ export class BookingService {
               'Không đủ điểm tích lũy',
             );
           }
-          const subTotal = ticketTotal + newConcessionTotal;
-          const maxPointDiscount = Math.floor(
-            subTotal * LOYALTY_MAX_DISCOUNT_RATE,
-          );
-          const requestedDiscount = Math.floor(
-            dto.pointsToUse * LOYALTY_POINT_VALUE,
-          );
-          pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
-          pointsUsed = Math.min(
-            Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE),
-            availablePoints,
-          );
-          pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
+          ({ pointsUsed, pointsDiscountAmount } = this.resolvePointsDiscount(
+            subTotal,
+            dto.pointsToUse,
+          ));
         }
 
         const pointsDelta = pointsUsed - (booking.pointsUsed || 0);
@@ -1239,6 +1298,7 @@ export class BookingService {
   private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
+      relations: ['room', 'room.cinema'],
     });
     if (!showtime) {
       throw new CustomException(
@@ -1264,6 +1324,20 @@ export class BookingService {
         HttpStatus.BAD_REQUEST,
         'SHOWTIME_ALREADY_STARTED',
         'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
+      );
+    }
+
+    // Phòng hoặc rạp đang bảo trì/ngừng hoạt động thì không bán vé dù suất còn mở
+    const { room } = showtime;
+    if (
+      room &&
+      (room.status !== ERoomStatus.ACTIVE ||
+        (room.cinema && room.cinema.status !== ECinemaStatus.ACTIVE))
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'VENUE_UNAVAILABLE',
+        'Rạp hoặc phòng chiếu đang tạm ngừng hoạt động, vui lòng chọn suất khác',
       );
     }
 
@@ -1438,6 +1512,7 @@ export class BookingService {
     movieId: number,
     subtotal: number,
     now: Date,
+    userId?: number | null,
   ): Promise<{ promotionId: number; discountAmount: number }> {
     const promotion = await manager.findOne(Promotion, {
       where: { code },
@@ -1487,6 +1562,25 @@ export class BookingService {
         'PROMOTION_EXHAUSTED',
         'Mã khuyến mãi đã hết lượt sử dụng',
       );
+    }
+
+    // Đếm sau lệnh UPDATE ở trên: dòng mã đang bị khóa nên hai đơn song song không cùng lọt qua.
+    // Đơn đã hủy/hết hạn không tính, khách được dùng lại mã.
+    if (userId) {
+      const usedByCustomer = await manager.count(Booking, {
+        where: {
+          userId,
+          promotionId: promotion.id,
+          status: In([EBookingStatus.PENDING, EBookingStatus.PAID]),
+        },
+      });
+      if (usedByCustomer > 0) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'PROMOTION_ALREADY_USED',
+          'Bạn đã sử dụng mã khuyến mãi này',
+        );
+      }
     }
 
     const discountAmount =
@@ -1605,6 +1699,29 @@ export class BookingService {
     }
   }
 
+  /**
+   * Quy điểm thành tiền giảm, không vượt quá trần LOYALTY_MAX_DISCOUNT_RATE của đơn.
+   *
+   * @param subtotal Tổng vé và bắp nước trước ưu đãi
+   * @param requestedPoints Số điểm khách muốn dùng
+   * @returns Số điểm thực trừ và số tiền được giảm
+   */
+  private resolvePointsDiscount(
+    subtotal: number,
+    requestedPoints: number,
+  ): { pointsUsed: number; pointsDiscountAmount: number } {
+    const maxDiscount = Math.floor(subtotal * LOYALTY_MAX_DISCOUNT_RATE);
+    const discount = Math.min(
+      Math.floor(requestedPoints * LOYALTY_POINT_VALUE),
+      maxDiscount,
+    );
+    const pointsUsed = Math.ceil(discount / LOYALTY_POINT_VALUE);
+    return {
+      pointsUsed,
+      pointsDiscountAmount: Math.floor(pointsUsed * LOYALTY_POINT_VALUE),
+    };
+  }
+
   private async deductLoyaltyPointsInTransaction(
     manager: EntityManager,
     userId: number,
@@ -1629,16 +1746,19 @@ export class BookingService {
     let pointsDiscountAmount = 0;
 
     if (redeemProduct) {
-      const pointsRequired = redeemProduct.price;
-      if (lockedUser.loyaltyPoints < pointsRequired) {
+      // Đổi bắp nước cũng chịu trần giảm giá; phần vượt trần khách trả bằng tiền
+      const redeemed = this.resolvePointsDiscount(
+        subtotal,
+        Math.ceil(redeemProduct.price / LOYALTY_POINT_VALUE),
+      );
+      if (lockedUser.loyaltyPoints < redeemed.pointsUsed) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'INSUFFICIENT_POINTS',
-          `Không đủ điểm để đổi "${redeemProduct.name}". Cần ${pointsRequired.toLocaleString('vi-VN')} điểm, bạn có ${lockedUser.loyaltyPoints.toLocaleString('vi-VN')} điểm.`,
+          `Không đủ điểm để đổi "${redeemProduct.name}". Cần ${redeemed.pointsUsed.toLocaleString('vi-VN')} điểm, bạn có ${lockedUser.loyaltyPoints.toLocaleString('vi-VN')} điểm.`,
         );
       }
-      pointsUsed = pointsRequired;
-      pointsDiscountAmount = redeemProduct.price;
+      ({ pointsUsed, pointsDiscountAmount } = redeemed);
     } else if (requestedPoints > 0) {
       if (lockedUser.loyaltyPoints < requestedPoints) {
         throw new CustomException(
@@ -1647,16 +1767,10 @@ export class BookingService {
           `Không đủ điểm. Bạn có ${lockedUser.loyaltyPoints.toLocaleString('vi-VN')} điểm, yêu cầu ${requestedPoints.toLocaleString('vi-VN')} điểm.`,
         );
       }
-      const maxPointDiscount = Math.floor(subtotal * LOYALTY_MAX_DISCOUNT_RATE);
-      const requestedDiscount = Math.floor(
-        requestedPoints * LOYALTY_POINT_VALUE,
-      );
-      pointsDiscountAmount = Math.min(requestedDiscount, maxPointDiscount);
-      pointsUsed = Math.min(
-        Math.ceil(pointsDiscountAmount / LOYALTY_POINT_VALUE),
-        lockedUser.loyaltyPoints,
-      );
-      pointsDiscountAmount = Math.floor(pointsUsed * LOYALTY_POINT_VALUE);
+      ({ pointsUsed, pointsDiscountAmount } = this.resolvePointsDiscount(
+        subtotal,
+        requestedPoints,
+      ));
     }
 
     if (pointsUsed > 0) {

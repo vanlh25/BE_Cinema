@@ -13,6 +13,7 @@ import { RedisModule } from './module/redis/redis.module';
 import { DatabaseModule } from './database/database.module';
 
 // Feature Modules
+import { AiAdvisorModule } from './module/ai-advisor/ai-advisor.module';
 import { AuthModule } from './module/auth/auth.module';
 import { HomeModule } from './module/home/home.module';
 import { MovieModule } from './module/movie/movie.module';
@@ -85,6 +86,7 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     TicketModule,
     UsersModule,
     StatisticsModule,
+    AiAdvisorModule,
   ],
   controllers: [],
   providers: [

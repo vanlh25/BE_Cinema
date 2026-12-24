@@ -1,3 +1,4 @@
+import { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import {
   Body,
   Controller,
@@ -11,6 +12,7 @@ import {
   Put,
   Query,
   UseGuards,
+  Req,
 } from '@nestjs/common';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
@@ -67,8 +69,9 @@ export class PromotionController {
   @HttpCode(HttpStatus.OK)
   async checkPromotion(
     @Body() dto: CheckPromotionDto,
+    @Req() req: IAuthenticatedRequest,
   ): Promise<ApiResponse<ICheckedPromotionResponse>> {
-    return this.promotionService.checkPromotion(dto);
+    return this.promotionService.checkPromotion(dto, req.user.id);
   }
 
   @Get(':id')

@@ -1,3 +1,5 @@
+import { User } from '../users/entities/user.entity';
+import { Showtime } from '../showtime/entities/showtime.entity';
 import { HttpStatus } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -217,6 +219,37 @@ describe('TicketService (Online Check-in & IDOR)', () => {
         'notification.create',
         expect.objectContaining({ userId: 10 }),
       );
+    });
+  });
+
+  describe('staff cinema assignment', () => {
+    it('refuses a ticket from a cinema the staff member is not assigned to', async () => {
+      const start = new Date(Date.now() + 10 * 60 * 1000);
+      const rows = new Map<unknown, unknown>([
+        [Ticket, { id: 1, bookingId: 12, showtimeId: 7, status: ETicketStatus.ACTIVE }],
+        [Booking, { id: 12, status: EBookingStatus.PAID }],
+        [
+          Showtime,
+          {
+            id: 7,
+            status: EShowtimeStatus.SCHEDULED,
+            publicStartTime: start,
+            roomReleaseTime: new Date(start.getTime() + 3 * 3600 * 1000),
+            room: { cinemaId: 2 },
+          },
+        ],
+        [User, { id: 99, role: EUserRole.STAFF, cinemaId: 1 }],
+      ]);
+      txManagerMock.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(rows.get(entity)),
+      );
+
+      await expect(
+        service.checkInByQrCode('TKT-OTHER', 99, {}),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'TICKET_WRONG_CINEMA' } },
+      });
+      expect(txManagerMock.save).not.toHaveBeenCalled();
     });
   });
 

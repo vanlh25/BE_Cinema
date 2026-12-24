@@ -1,3 +1,4 @@
+import { User } from '../users/entities/user.entity';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -333,6 +334,25 @@ export class TicketService {
           'TICKET_WRONG_CINEMA',
           `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không khớp rạp hiện tại`,
         );
+      }
+
+      // Nhân viên chỉ soát vé của rạp được phân công; quản trị viên soát được mọi rạp
+      const operator = await manager.findOne(User, { where: { id: staffId } });
+      if (operator?.role === EUserRole.STAFF) {
+        if (!operator.cinemaId) {
+          throw new CustomException(
+            HttpStatus.FORBIDDEN,
+            'STAFF_CINEMA_NOT_ASSIGNED',
+            'Tài khoản chưa được phân công rạp, vui lòng liên hệ quản lý',
+          );
+        }
+        if (showtime.room?.cinemaId !== operator.cinemaId) {
+          throw new CustomException(
+            HttpStatus.BAD_REQUEST,
+            'TICKET_WRONG_CINEMA',
+            `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không thuộc rạp bạn phụ trách`,
+          );
+        }
       }
 
       // Bước 6: Đánh dấu vé đã soát (USED), ghi mốc thời gian và nhân viên soát vé

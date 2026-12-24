@@ -18,12 +18,14 @@ import { EUserRole, EUserStatus } from '../users/enums/user.enum';
 import { Payment } from './entities/payment.entity';
 import { EPaymentMethod, EPaymentStatus } from './enums/payment.enum';
 import { PaymentService } from './payment.service';
+import { RefundService } from './services/refund.service';
 import { MomoService } from './services/momo.service';
 import { PaypalService } from './services/paypal.service';
 import { VnpayService } from './services/vnpay.service';
 
 describe('PaymentService & Signature Verification', () => {
   let paymentService: PaymentService;
+  let refundServiceMock: { recordLatePayment: jest.Mock };
   let momoService: MomoService;
   let vnpayService: VnpayService;
   let paypalServiceMock: {
@@ -75,9 +77,12 @@ describe('PaymentService & Signature Verification', () => {
     [ENV_VARS.MOMO_SECRET_KEY]: 'momo_secret_key',
     [ENV_VARS.VNP_TMN_CODE]: 'VNP_TMN_01',
     [ENV_VARS.VNP_HASH_SECRET]: 'vnp_secret_hash_key',
+    [ENV_VARS.VNP_URL]: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
+    [ENV_VARS.VNP_RETURN_URL]: 'http://localhost:3000/payments/vnpay-return',
   };
 
   beforeEach(async () => {
+    refundServiceMock = { recordLatePayment: jest.fn() };
     const configMock = {
       get: jest.fn((key: string) => envMap[key]),
     } as unknown as ConfigService;
@@ -141,6 +146,7 @@ describe('PaymentService & Signature Verification', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentService,
+        { provide: RefundService, useValue: refundServiceMock },
         { provide: getRepositoryToken(Payment), useValue: paymentRepoMock },
         { provide: getRepositoryToken(Booking), useValue: bookingRepoMock },
         { provide: getRepositoryToken(SeatHold), useValue: seatHoldRepoMock },
@@ -285,6 +291,40 @@ describe('PaymentService & Signature Verification', () => {
 
       expect(res.RspCode).toBe('02');
       expect(queryRunnerMock.startTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('late payments and VNPay link lifetime', () => {
+    it('records a successful MoMo payment that arrives after the order was cancelled', async () => {
+      jest.spyOn(momoService, 'verifyIpnSignature').mockReturnValue(true);
+      bookingRepoMock.findOne.mockResolvedValue({
+        id: 7,
+        totalAmount: 90000,
+        status: EBookingStatus.CANCELLED,
+      });
+
+      await paymentService.processMoMoIPN({
+        orderId: 'BK7',
+        amount: 90000,
+        resultCode: 0,
+        transId: 555,
+      } as unknown as Parameters<PaymentService['processMoMoIPN']>[0]);
+
+      expect(refundServiceMock.recordLatePayment).toHaveBeenCalledWith(
+        7,
+        EPaymentMethod.MOMO,
+        '555',
+      );
+    });
+
+    it('never lets the VNPay link outlive the booking', () => {
+      const expiresAt = new Date('2030-01-01T10:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(new Date('2030-01-01T09:56:00.000Z'));
+
+      const url = vnpayService.buildPaymentUrl('BK7', 90000, '127.0.0.1', expiresAt);
+
+      expect(url).toContain('vnp_ExpireDate=20300101170000');
+      jest.useRealTimers();
     });
   });
 

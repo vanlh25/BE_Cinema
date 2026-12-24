@@ -414,6 +414,11 @@ function getVietnamDayType(date: Date): 'WEEKDAY' | 'WEEKEND' {
   return weekday === 'Sat' || weekday === 'Sun' ? 'WEEKEND' : 'WEEKDAY';
 }
 
+/** Cộng số ngày vào chuỗi YYYY-MM-DD, trả về cùng định dạng. */
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+}
+
 export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterface {
   name = 'SeedEnterpriseCinemaDataset1797600000000';
 
@@ -574,7 +579,7 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       insertedPrices.map((p) => [`${p.roomType}:${p.dayType}`, { id: p.id, price: p.price }]),
     );
 
-    // 6. Nạp 210 bộ phim thật (100% poster Cloudinary đã upload trước) theo batch 50 phim/lượt
+    // 6. Nạp toàn bộ phim thật (100% poster Cloudinary đã upload trước) theo batch 50 phim/lượt
     const insertedMovies: Array<{ id: number; title: string; durationMinutes: number; status: string }> = [];
     const MOVIE_BATCH_SIZE = 50;
     for (let start = 0; start < SEED_MOVIES.length; start += MOVIE_BATCH_SIZE) {
@@ -583,18 +588,12 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       const mPhs: string[] = [];
       batch.forEach((m, i) => {
         const globalIdx = start + i;
-        const releaseDate =
-          m.status === 'NOW_SHOWING'
-            ? dateOnlyOffsetDays(-(3 + (globalIdx % 35)))
-            : m.status === 'COMING_SOON'
-              ? dateOnlyOffsetDays(7 + (globalIdx % 55))
-              : dateOnlyOffsetDays(-(70 + (globalIdx % 250)));
+        // Ngày công chiếu lấy theo dữ liệu thật; ngày ngừng chiếu là quyết định kinh doanh của rạp
+        const releaseDate = m.releaseDate;
         const screeningEndDate =
           m.status === 'NOW_SHOWING'
             ? dateOnlyOffsetDays(30 + (globalIdx % 45))
-            : m.status === 'COMING_SOON'
-              ? dateOnlyOffsetDays(75 + (globalIdx % 60))
-              : dateOnlyOffsetDays(-(5 + (globalIdx % 40)));
+            : addDays(releaseDate, 60);
         const base = i * 13;
         mPhs.push(
           `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}, NOW(), NOW())`,
@@ -884,7 +883,7 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
     // 9d. 4 suất chiếu đã hủy (CANCELLED)
     for (let i = 0; i < 4; i++) {
       const room = activeRooms[activeRooms.length - 1 - i];
-      const movie = nowShowingMovies[25 + i];
+      const movie = nowShowingMovies[(20 + i) % nowShowingMovies.length];
       pushShowtime(movie, room, vnDateTime(6, 10 + i * 3, 0), 'CANCELLED');
     }
 

@@ -1,11 +1,12 @@
+import { Booking } from '../booking/entities/booking.entity';
+import { EBookingStatus } from '../booking/enums/booking.enum';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import { Booking } from '../booking/entities/booking.entity';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
 import { RedisService } from '../redis/redis.service';
@@ -299,6 +300,7 @@ export class PromotionService {
    */
   async checkPromotion(
     dto: CheckPromotionDto,
+    userId?: number,
   ): Promise<ApiResponse<ICheckedPromotionResponse>> {
     const normalizedCode = dto.code.trim().toUpperCase();
     const promotion = await this.promotionRepository.findOne({
@@ -348,6 +350,24 @@ export class PromotionService {
         HttpStatus.BAD_REQUEST,
         'PROMOTION_MOVIE_MISMATCH',
         'Mã khuyến mãi này không áp dụng cho phim bạn đang chọn',
+      );
+    }
+
+    // Mỗi tài khoản chỉ dùng một mã một lần; báo ngay khi kiểm tra thay vì đợi tạo đơn
+    if (
+      userId &&
+      (await this.promotionRepository.manager.count(Booking, {
+        where: {
+          userId,
+          promotionId: promotion.id,
+          status: In([EBookingStatus.PENDING, EBookingStatus.PAID]),
+        },
+      })) > 0
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'PROMOTION_ALREADY_USED',
+        'Bạn đã sử dụng mã khuyến mãi này',
       );
     }
 

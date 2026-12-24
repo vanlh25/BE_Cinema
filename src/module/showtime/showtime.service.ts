@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { addMinutes } from 'date-fns';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Repository, QueryFailedError } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { Booking } from '../booking/entities/booking.entity';
@@ -94,6 +94,9 @@ const MAX_BULK_CREATE_DAYS = 31;
 const DEFAULT_SCHEDULE_WINDOW_DAYS = 14;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
+
+// Mã lỗi PostgreSQL khi vi phạm ràng buộc EXCLUDE
+const PG_EXCLUSION_VIOLATION = '23P01';
 
 @Injectable()
 export class ShowtimeService {
@@ -189,6 +192,7 @@ export class ShowtimeService {
     const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
+    this.assertStartTimeAllowed(movie, publicStart);
     this.assertWithinScreeningEndDate(movie, publicStart);
 
     const { movieStartTime, movieEndTime, roomReleaseTime } =
@@ -225,7 +229,9 @@ export class ShowtimeService {
       postMovieBufferMinutes: postBuffer,
     });
 
-    const saved = await this.showtimeRepository.save(showtime);
+    const saved = await this.rejectOverlap(() =>
+      this.showtimeRepository.save(showtime),
+    );
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Tạo suất chiếu thành công', saved);
   }
@@ -350,6 +356,11 @@ export class ShowtimeService {
       ? this.parseDateEndVN(movie.screeningEndDate)
       : null;
 
+    const releaseLimit = movie.releaseDate
+      ? this.parseDateStartVN(movie.releaseDate)
+      : null;
+    const nowMs = Date.now();
+
     const toCreate: Showtime[] = [];
     const failedSlots: Array<{ date: string; reason: string }> = [];
 
@@ -363,6 +374,23 @@ export class ShowtimeService {
         const publicStart = new Date(
           `${dayStr}T${timeSlot}:00.000${VIETNAM_OFFSET}`,
         );
+
+        // Bỏ qua khung giờ đã trôi qua hoặc nằm trước ngày khởi chiếu
+        if (publicStart.getTime() <= nowMs) {
+          failedSlots.push({
+            date: `${dayStr} ${timeSlot}`,
+            reason: 'Giờ chiếu đã qua',
+          });
+          continue;
+        }
+
+        if (releaseLimit && publicStart < releaseLimit) {
+          failedSlots.push({
+            date: `${dayStr} ${timeSlot}`,
+            reason: 'Trước ngày khởi chiếu của phim',
+          });
+          continue;
+        }
 
         if (screeningEndLimit && publicStart > screeningEndLimit) {
           failedSlots.push({
@@ -422,8 +450,10 @@ export class ShowtimeService {
     // Bước 5: Lưu hàng loạt trong 1 transaction và xóa cache trang chủ
     const createdShowtimes =
       toCreate.length > 0
-        ? await this.dataSource.transaction(async (manager) =>
-            manager.save(Showtime, toCreate, { chunk: 100 }),
+        ? await this.rejectOverlap(() =>
+            this.dataSource.transaction(async (manager) =>
+              manager.save(Showtime, toCreate, { chunk: 100 }),
+            ),
           )
         : [];
 
@@ -626,6 +656,10 @@ export class ShowtimeService {
       dto.postMovieBufferMinutes ?? showtime.postMovieBufferMinutes;
 
     if (showtime.movie) {
+      // Chỉ kiểm tra khi đổi giờ, để vẫn cập nhật được trạng thái của suất đã chiếu xong
+      if (newPublicStart.getTime() !== showtime.publicStartTime.getTime()) {
+        this.assertStartTimeAllowed(showtime.movie, newPublicStart);
+      }
       this.assertWithinScreeningEndDate(showtime.movie, newPublicStart);
     }
 
@@ -667,7 +701,9 @@ export class ShowtimeService {
     if (dto.format !== undefined) showtime.format = dto.format;
     if (dto.status !== undefined) showtime.status = dto.status;
 
-    const updated = await this.showtimeRepository.save(showtime);
+    const updated = await this.rejectOverlap(() =>
+      this.showtimeRepository.save(showtime),
+    );
     await this.invalidateHomeCache();
 
     if (isCancelled) {
@@ -795,6 +831,32 @@ export class ShowtimeService {
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
+  /**
+   * Chặn xếp lịch vào thời điểm đã qua hoặc trước ngày khởi chiếu của phim.
+   *
+   * @throws CustomException (400) Khi giờ chiếu không hợp lệ
+   */
+  private assertStartTimeAllowed(movie: Movie, publicStart: Date): void {
+    if (publicStart.getTime() <= Date.now()) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SHOWTIME_IN_PAST',
+        'Giờ chiếu phải ở thời điểm trong tương lai',
+      );
+    }
+
+    if (
+      movie.releaseDate &&
+      publicStart < this.parseDateStartVN(movie.releaseDate)
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'MOVIE_NOT_RELEASED',
+        `Phim "${movie.title}" khởi chiếu từ ngày ${this.extractDateOnlyString(movie.releaseDate)}`,
+      );
+    }
+  }
+
   private assertWithinScreeningEndDate(movie: Movie, publicStart: Date): void {
     if (!movie.screeningEndDate) {
       return;
@@ -806,6 +868,28 @@ export class ShowtimeService {
         'MOVIE_SCREENING_EXPIRED',
         `Phim "${movie.title}" chỉ được chiếu đến hết ngày ${this.extractDateOnlyString(movie.screeningEndDate)}`,
       );
+    }
+  }
+
+  /**
+   * Đổi lỗi ràng buộc chống trùng phòng của PostgreSQL thành lỗi nghiệp vụ.
+   * Ràng buộc này chặn trường hợp hai quản lý cùng tạo suất trong một thời điểm.
+   */
+  private async rejectOverlap<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      if (
+        error instanceof QueryFailedError &&
+        (error.driverError as { code?: string }).code === PG_EXCLUSION_VIOLATION
+      ) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'SHOWTIME_CONFLICT',
+          'Phòng chiếu vừa được xếp một suất khác trùng giờ, vui lòng tải lại lịch',
+        );
+      }
+      throw error;
     }
   }
 

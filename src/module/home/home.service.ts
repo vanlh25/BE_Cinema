@@ -20,6 +20,9 @@ import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 
 export const HOME_CACHE_KEY = 'cache:home:data';
 const HOME_CACHE_TTL_SECONDS = 60;
+// Lấy dư để còn đủ mã hiển thị sau khi loại các mã đã hết lượt
+const HOME_PROMOTION_CANDIDATES = 20;
+const HOME_PROMOTION_LIMIT = 4;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
 
@@ -172,7 +175,7 @@ export class HomeService {
         },
         relations: ['movie'],
         order: { endDate: 'ASC' },
-        take: 4,
+        take: HOME_PROMOTION_CANDIDATES,
       }),
     ]);
 
@@ -237,7 +240,10 @@ export class HomeService {
         totalComingSoon,
       },
       upcomingShowtimes: upcomingShowtimes.map(formatShowtime),
-      activePromotions: activePromotions.map(formatPromotion),
+      activePromotions: activePromotions
+        .filter((promo) => promo.maxUsage === null || promo.usedCount < promo.maxUsage)
+        .slice(0, HOME_PROMOTION_LIMIT)
+        .map(formatPromotion),
       audiencePick: nowShowing.length > 0 ? formatMovie(nowShowing[0]) : null,
     };
 

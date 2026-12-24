@@ -8,6 +8,7 @@ import { TicketModule } from '../ticket/ticket.module';
 import { Payment } from './entities/payment.entity';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
+import { RefundService } from './services/refund.service';
 import { MomoService } from './services/momo.service';
 import { PaypalService } from './services/paypal.service';
 import { VnpayService } from './services/vnpay.service';
@@ -20,7 +21,13 @@ import { VnpayService } from './services/vnpay.service';
     MailModule,
   ],
   controllers: [PaymentController],
-  providers: [PaymentService, MomoService, VnpayService, PaypalService],
+  providers: [
+    PaymentService,
+    MomoService,
+    VnpayService,
+    PaypalService,
+    RefundService,
+  ],
   exports: [PaymentService],
 })
 export class PaymentModule {}

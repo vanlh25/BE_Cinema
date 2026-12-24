@@ -7,6 +7,9 @@ import {
   IsString,
   Matches,
   MaxLength,
+  ValidateIf,
+  IsInt,
+  Min,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { EUserGender, EUserRole, EUserStatus } from '../enums/user.enum';
@@ -45,6 +48,14 @@ export class UpdateUserRoleDto {
     message: 'Chỉ cho phép phân quyền giữa Khách hàng và Nhân viên',
   })
   role: EUserRole.CUSTOMER | EUserRole.STAFF;
+}
+
+export class UpdateStaffCinemaDto {
+  // null nghĩa là bỏ phân công
+  @ValidateIf((_object, value) => value !== null)
+  @IsInt({ message: 'Mã rạp không hợp lệ' })
+  @Min(1, { message: 'Mã rạp không hợp lệ' })
+  cinemaId: number | null;
 }
 
 export class UpdateProfileDto {

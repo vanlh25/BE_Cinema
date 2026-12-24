@@ -50,6 +50,8 @@ describe('BookingService', () => {
     releaseSeatsByOwner: jest.Mock;
     extendSeatHoldTTL: jest.Mock;
     getHeldSeatIds: jest.Mock;
+    acquireLock: jest.Mock;
+    releaseLock: jest.Mock;
   };
   let seatGatewayMock: { emitSeatUpdate: jest.Mock };
   let eventEmitterMock: { emit: jest.Mock };
@@ -110,6 +112,8 @@ describe('BookingService', () => {
       releaseSeatsByOwner: jest.fn().mockResolvedValue(1),
       extendSeatHoldTTL: jest.fn().mockResolvedValue(1),
       getHeldSeatIds: jest.fn().mockResolvedValue([]),
+      acquireLock: jest.fn().mockResolvedValue(true),
+      releaseLock: jest.fn().mockResolvedValue(undefined),
     };
 
     seatGatewayMock = { emitSeatUpdate: jest.fn() };
@@ -175,6 +179,35 @@ describe('BookingService', () => {
     }).compile();
 
     service = module.get<BookingService>(BookingService);
+  });
+
+  describe('loyalty discount cap', () => {
+    it('limits combo redemption to 20% of the order', () => {
+      const resolve = (service as unknown as {
+        resolvePointsDiscount: (subtotal: number, points: number) => unknown;
+      }).resolvePointsDiscount.bind(service);
+
+      expect(resolve(200000, 109000)).toEqual({
+        pointsUsed: 40000,
+        pointsDiscountAmount: 40000,
+      });
+    });
+  });
+
+  describe('seat hold limit', () => {
+    it('rejects a hold that would push the customer past eight seats', async () => {
+      seatHoldRepo.find.mockResolvedValue(
+        [1, 2, 3, 4, 5, 6, 7, 8].map((seatId) => ({ seatId })),
+      );
+
+      await expect(
+        service.holdSeats(customerUser.id, { showtimeId: 25, seatIds: [9] }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'SEAT_HOLD_LIMIT_EXCEEDED' } },
+      });
+      expect(redisServiceMock.holdSeatsAtomic).not.toHaveBeenCalled();
+      expect(redisServiceMock.releaseLock).toHaveBeenCalled();
+    });
   });
 
   describe('getMyActiveHold', () => {
