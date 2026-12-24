@@ -16,6 +16,7 @@ import {
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieFormat } from '../movie/enums/movie.enum';
+import { recordScheduleChange } from '../payment/utils/record-schedule-change';
 import { RedisService } from '../redis/redis.service';
 import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
@@ -29,6 +30,7 @@ import {
 } from './dto/showtime.dto';
 import { Showtime } from './entities/showtime.entity';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+import { ShowtimeImpactService } from './showtime-impact.service';
 
 export interface IBulkCreateShowtimeResponse {
   successCount: number;
@@ -117,6 +119,7 @@ export class ShowtimeService {
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly impactService: ShowtimeImpactService,
   ) {}
 
   private calculateTimeSlots(
@@ -648,16 +651,24 @@ export class ShowtimeService {
       );
     }
 
+    const oldPublicStart = showtime.publicStartTime;
     const newPublicStart = dto.publicStartTime
       ? new Date(dto.publicStartTime)
       : new Date(showtime.publicStartTime);
+    const isCancelled =
+      dto.status === EShowtimeStatus.CANCELLED &&
+      showtime.status !== EShowtimeStatus.CANCELLED;
+    const isTimeChanged =
+      newPublicStart.getTime() !== oldPublicStart.getTime();
+    this.assertCanChange(showtime, dto.status, isTimeChanged, newPublicStart);
+
     const newPreShow = dto.preShowMinutes ?? showtime.preShowMinutes;
     const newPostBuffer =
       dto.postMovieBufferMinutes ?? showtime.postMovieBufferMinutes;
 
     if (showtime.movie) {
       // Chỉ kiểm tra khi đổi giờ, để vẫn cập nhật được trạng thái của suất đã chiếu xong
-      if (newPublicStart.getTime() !== showtime.publicStartTime.getTime()) {
+      if (isTimeChanged) {
         this.assertStartTimeAllowed(showtime.movie, newPublicStart);
       }
       this.assertWithinScreeningEndDate(showtime.movie, newPublicStart);
@@ -685,12 +696,9 @@ export class ShowtimeService {
       );
     }
 
-    const isCancelled =
-      dto.status === EShowtimeStatus.CANCELLED &&
-      showtime.status !== EShowtimeStatus.CANCELLED;
-    const isTimeChanged =
-      dto.publicStartTime !== undefined &&
-      newPublicStart.getTime() !== showtime.publicStartTime.getTime();
+    if (isCancelled || isTimeChanged) {
+      await this.assertCustomersConsidered(id, isCancelled, dto.isConfirmed);
+    }
 
     showtime.publicStartTime = newPublicStart;
     showtime.movieStartTime = movieStartTime;
@@ -702,7 +710,19 @@ export class ShowtimeService {
     if (dto.status !== undefined) showtime.status = dto.status;
 
     const updated = await this.rejectOverlap(() =>
-      this.showtimeRepository.save(showtime),
+      this.dataSource.transaction(async (manager) => {
+        const saved = await manager.save(Showtime, showtime);
+        // Lưu quyền chọn của khách cùng lúc với giờ mới để không đơn nào bị bỏ sót
+        if (isTimeChanged && !isCancelled) {
+          await recordScheduleChange(
+            manager,
+            id,
+            oldPublicStart,
+            newPublicStart,
+          );
+        }
+        return saved;
+      }),
     );
     await this.invalidateHomeCache();
 
@@ -740,7 +760,7 @@ export class ShowtimeService {
       throw new CustomException(
         HttpStatus.CONFLICT,
         'SHOWTIME_IN_USE',
-        'Không thể xóa suất chiếu đã có đơn đặt vé hoặc vé phát sinh; hãy chuyển trạng thái sang CANCELLED',
+        'Không thể xóa suất chiếu đã có đơn đặt vé hoặc vé phát sinh; hãy hủy suất chiếu thay vì xóa',
       );
     }
 
@@ -855,6 +875,78 @@ export class ShowtimeService {
         `Phim "${movie.title}" khởi chiếu từ ngày ${this.extractDateOnlyString(movie.releaseDate)}`,
       );
     }
+  }
+
+  /**
+   * Suất đã hủy hoặc đã chiếu xong là trạng thái cuối, vì vé cũ đã được hoàn hoặc đã dùng.
+   *
+   * @throws CustomException (409) Khi thay đổi không hợp lệ với trạng thái hiện tại
+   */
+  private assertCanChange(
+    showtime: Showtime,
+    nextStatus: EShowtimeStatus | undefined,
+    isTimeChanged: boolean,
+    nextStart: Date,
+  ): void {
+    if (
+      showtime.status === EShowtimeStatus.CANCELLED ||
+      showtime.status === EShowtimeStatus.COMPLETED
+    ) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SHOWTIME_CLOSED',
+        'Suất chiếu đã hủy hoặc đã chiếu xong nên không thể thay đổi. Hãy tạo suất mới',
+      );
+    }
+
+    const now = Date.now();
+    const hasStarted = showtime.publicStartTime.getTime() <= now;
+    if (isTimeChanged && hasStarted) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SHOWTIME_ALREADY_STARTED',
+        'Suất chiếu đã bắt đầu nên không thể đổi giờ',
+      );
+    }
+
+    // Trạng thái còn lại do hệ thống tự chuyển theo giờ, không cho đặt sai với thời gian thật
+    const isWrongCompleted =
+      nextStatus === EShowtimeStatus.COMPLETED &&
+      showtime.roomReleaseTime.getTime() > now;
+    const isWrongActive =
+      nextStatus === EShowtimeStatus.ACTIVE &&
+      showtime.status !== EShowtimeStatus.ACTIVE &&
+      nextStart.getTime() > now;
+    const isWrongScheduled =
+      nextStatus === EShowtimeStatus.SCHEDULED && hasStarted;
+    if (isWrongCompleted || isWrongActive || isWrongScheduled) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SHOWTIME_STATUS_INVALID',
+        'Trạng thái này không khớp với giờ chiếu của suất',
+      );
+    }
+  }
+
+  /** Suất đã có khách đặt thì quản lý phải xác nhận trước khi hủy hoặc đổi giờ. */
+  private async assertCustomersConsidered(
+    showtimeId: number,
+    isCancelled: boolean,
+    isConfirmed: boolean | undefined,
+  ): Promise<void> {
+    if (isConfirmed) {
+      return;
+    }
+    const affected = await this.impactService.countOrders(showtimeId);
+    if (affected.orderCount === 0) {
+      return;
+    }
+    if (isCancelled) {
+      this.impactService.assertCancelConfirmed([affected], false);
+    }
+    this.impactService.requireConfirmation(
+      `Suất này có ${affected.orderCount} đơn với ${affected.seatCount} ghế đã đặt. Khách sẽ được gửi email để chọn giữ vé hoặc hoàn tiền.`,
+    );
   }
 
   private assertWithinScreeningEndDate(movie: Movie, publicStart: Date): void {

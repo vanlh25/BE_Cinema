@@ -119,6 +119,11 @@ export class UpdateShowtimeDto {
   @IsOptional()
   @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
+
+  // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục
+  @IsOptional()
+  @IsBoolean()
+  isConfirmed?: boolean;
 }
 
 export class BulkCreateShowtimeDto {
