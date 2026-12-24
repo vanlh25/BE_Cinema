@@ -1,6 +1,6 @@
 $kind: http-request
 name: "[GET /payments/paypal/cancel] Main — Hủy giao dịch PayPal chuyển hướng 302 về trang kết quả"
-url: "{{baseUrl}}/payments/paypal/cancel?bookingCode={{qaBookingCode}}&token=FAKE_TOKEN"
+url: "{{baseUrl}}/payments/paypal/cancel?orderCode={{qaBookingCode}}&token=FAKE_TOKEN"
 method: GET
 auth:
   type: noauth
