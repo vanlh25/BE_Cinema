@@ -2,13 +2,11 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ENV_VARS } from '../../../constants/env.constants';
 import { CustomException } from '../../../core/exceptions/custom.exception';
-
-export interface IPayPalCaptureResult {
-  completed: boolean;
-  capturedAmount: string | null;
-  currencyCode: string | null;
-  referenceId: string | null;
-}
+import { EGatewayState } from '../enums/payment.enum';
+import {
+  IGatewayResult,
+  unpaidResult,
+} from '../interfaces/gateway-result.interface';
 
 interface IPayPalTokenResponse {
   access_token?: string;
@@ -24,24 +22,25 @@ interface IPayPalCreateOrderResponse {
   links?: IPayPalLink[];
 }
 
-interface IPayPalCaptureResponse {
+interface IPayPalAmount {
+  currency_code?: string;
+  value?: string;
+}
+
+interface IPayPalOrderResponse {
   status?: string;
   purchase_units?: Array<{
-    reference_id?: string;
     payments?: {
-      captures?: Array<{
-        status?: string;
-        amount?: {
-          currency_code?: string;
-          value?: string;
-        };
-      }>;
+      captures?: Array<{ id?: string; status?: string; amount?: IPayPalAmount }>;
     };
   }>;
+  details?: Array<{ issue?: string }>;
 }
 
 const PAYPAL_VND_TO_USD_RATE = 25000;
 const GATEWAY_TIMEOUT_MS = 15000;
+const QUERY_TIMEOUT_MS = 8000;
+const PAYPAL_ISSUE_DECLINED = 'INSTRUMENT_DECLINED';
 
 @Injectable()
 export class PaypalService {
@@ -102,20 +101,20 @@ export class PaypalService {
   }
 
   async buildPaymentUrl(
-    bookingCode: string,
+    orderCode: string,
     totalAmountVnd: number,
   ): Promise<{ approveUrl: string; paypalOrderId: string }> {
     const accessToken = await this.getAccessToken();
     const returnUrl = this.getRequiredEnv(ENV_VARS.PAYPAL_RETURN_URL);
     const cancelUrl = this.getRequiredEnv(ENV_VARS.PAYPAL_CANCEL_URL);
     const amountUsd = this.convertVndToUsd(totalAmountVnd);
-    const encodedBookingCode = encodeURIComponent(bookingCode);
+    const encodedOrderCode = encodeURIComponent(orderCode);
 
     const requestBody = {
       intent: 'CAPTURE',
       purchase_units: [
         {
-          reference_id: bookingCode,
+          reference_id: orderCode,
           amount: {
             currency_code: 'USD',
             value: amountUsd,
@@ -130,8 +129,8 @@ export class PaypalService {
             locale: 'vi-VN',
             landing_page: 'LOGIN',
             user_action: 'PAY_NOW',
-            return_url: `${returnUrl}?bookingCode=${encodedBookingCode}`,
-            cancel_url: `${cancelUrl}?bookingCode=${encodedBookingCode}`,
+            return_url: `${returnUrl}?orderCode=${encodedOrderCode}`,
+            cancel_url: `${cancelUrl}?orderCode=${encodedOrderCode}`,
           },
         },
       },
@@ -172,45 +171,122 @@ export class PaypalService {
   }
 
   /**
-   * Thực hiện capture đơn PayPal và trích xuất số tiền, tiền tệ, reference_id để đối chiếu chống giả mạo.
+   * Thu tiền một đơn PayPal khách đã đồng ý trả.
+   *
+   * @param paypalOrderId Mã đơn của PayPal
+   * @param requestId Mã lần thanh toán, gửi kèm để gọi lại nhiều lần vẫn chỉ thu một lần
+   * @param expectedVnd Số tiền VND của lần thanh toán
    */
-  async captureOrder(paypalOrderId: string): Promise<IPayPalCaptureResult> {
-    const accessToken = await this.getAccessToken();
-
-    const response = await fetch(
-      `${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}/capture`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
+  async captureOrder(
+    paypalOrderId: string,
+    requestId: string,
+    expectedVnd: number,
+  ): Promise<IGatewayResult> {
+    try {
+      const accessToken = await this.getAccessToken();
+      const response = await fetch(
+        `${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}/capture`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            'PayPal-Request-Id': requestId,
+          },
+          signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
         },
-        signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
-      },
-    );
+      );
+      const data = (await response.json()) as IPayPalOrderResponse;
+      if (response.ok) {
+        return this.toGatewayResult(data, expectedVnd);
+      }
+      const issue = data.details?.[0]?.issue;
+      this.logger.warn(
+        `PayPal từ chối thu tiền đơn ${paypalOrderId}: ${issue ?? response.status}`,
+      );
+      if (issue === PAYPAL_ISSUE_DECLINED) {
+        return unpaidResult(EGatewayState.FAILED);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Không nhận được kết quả thu tiền PayPal ${paypalOrderId}: ${error instanceof Error ? error.message : 'lỗi không rõ'}`,
+      );
+    }
+    // Lỗi mạng hoặc đơn đã thu từ trước: tiền có thể đã bị trừ nên phải hỏi lại, không đoán
+    return this.queryPayment(paypalOrderId, expectedVnd);
+  }
 
-    const data = (await response.json()) as IPayPalCaptureResponse;
-    if (!response.ok) {
-      this.logger.error(`PayPal captureOrder failed for order=${paypalOrderId}`);
+  /** Hỏi PayPal trạng thái của một đơn mà không thu tiền. */
+  async queryPayment(
+    paypalOrderId: string,
+    expectedVnd: number,
+  ): Promise<IGatewayResult> {
+    try {
+      const accessToken = await this.getAccessToken();
+      const response = await fetch(
+        `${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+        },
+      );
+      if (!response.ok) {
+        return unpaidResult(EGatewayState.UNKNOWN);
+      }
+      return this.toGatewayResult(
+        (await response.json()) as IPayPalOrderResponse,
+        expectedVnd,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Không tra cứu được đơn PayPal ${paypalOrderId}: ${error instanceof Error ? error.message : 'lỗi không rõ'}`,
+      );
+      return unpaidResult(EGatewayState.UNKNOWN);
+    }
+  }
+
+  private toGatewayResult(
+    order: IPayPalOrderResponse,
+    expectedVnd: number,
+  ): IGatewayResult {
+    const capture = order.purchase_units?.[0]?.payments?.captures?.[0];
+    if (capture?.status === 'COMPLETED') {
       return {
-        completed: false,
-        capturedAmount: null,
-        currencyCode: null,
-        referenceId: null,
+        state: EGatewayState.PAID,
+        amount: this.toReceivedVnd(capture.amount, expectedVnd),
+        transactionCode: capture.id ?? null,
       };
     }
+    if (capture?.status === 'DECLINED' || capture?.status === 'FAILED') {
+      return unpaidResult(EGatewayState.FAILED);
+    }
+    if (capture) {
+      return unpaidResult(EGatewayState.UNKNOWN);
+    }
+    switch (order.status) {
+      case 'APPROVED':
+        return unpaidResult(EGatewayState.APPROVED);
+      case 'CREATED':
+      case 'SAVED':
+      case 'PAYER_ACTION_REQUIRED':
+        return unpaidResult(EGatewayState.PENDING);
+      case 'VOIDED':
+        return unpaidResult(EGatewayState.FAILED);
+      default:
+        return unpaidResult(EGatewayState.UNKNOWN);
+    }
+  }
 
-    const firstUnit = data.purchase_units?.[0];
-    const firstCapture = firstUnit?.payments?.captures?.[0];
-    const isCompleted =
-      data.status === 'COMPLETED' &&
-      (!firstCapture || firstCapture.status === 'COMPLETED');
-
-    return {
-      completed: isCompleted,
-      capturedAmount: firstCapture?.amount?.value ?? null,
-      currencyCode: firstCapture?.amount?.currency_code ?? null,
-      referenceId: firstUnit?.reference_id ?? null,
-    };
+  /** Đổi USD đã thu về VND; khớp đúng số đã yêu cầu thì trả lại số VND gốc để không lệch do làm tròn. */
+  private toReceivedVnd(
+    received: IPayPalAmount | undefined,
+    expectedVnd: number,
+  ): number | null {
+    if (received?.currency_code !== 'USD' || !received.value) {
+      return null;
+    }
+    return received.value === this.convertVndToUsd(expectedVnd)
+      ? expectedVnd
+      : Math.round(Number(received.value) * PAYPAL_VND_TO_USD_RATE);
   }
 }

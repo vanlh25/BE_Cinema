@@ -3,6 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { ENV_VARS } from '../../../constants/env.constants';
 import { CustomException } from '../../../core/exceptions/custom.exception';
+import { EGatewayState } from '../enums/payment.enum';
+import {
+  IGatewayResult,
+  unpaidResult,
+} from '../interfaces/gateway-result.interface';
 
 export interface IMoMoIpnPayload {
   partnerCode?: string;
@@ -26,7 +31,22 @@ interface IMoMoCreateOrderResponse {
   payUrl?: string;
 }
 
+interface IMoMoQueryResponse {
+  orderId?: string;
+  amount?: number | string;
+  transId?: number | string;
+  resultCode?: number | string;
+}
+
 const GATEWAY_TIMEOUT_MS = 15000;
+const QUERY_TIMEOUT_MS = 8000;
+const MINUTE_MS = 60_000;
+const MOMO_CODE_SUCCESS = 0;
+const MOMO_CODE_WAITING = 1000;
+// Chỉ những mã chắc chắn chưa thu tiền; mã lạ phải để chờ rồi hỏi lại, không được coi là thất bại
+const MOMO_FAILED_CODES: ReadonlySet<number> = new Set([
+  1001, 1002, 1003, 1004, 1005, 1006, 1007, 1017, 1026, 4001, 4100,
+]);
 
 @Injectable()
 export class MomoService {
@@ -48,10 +68,15 @@ export class MomoService {
 
   /**
    * Khởi tạo đơn thanh toán MoMo và trả về đường dẫn payUrl để chuyển hướng người dùng.
+   *
+   * @param orderCode Mã riêng của lần thanh toán này
+   * @param totalAmount Số tiền VND
+   * @param expiresAt Hạn của đơn đặt vé, link không được sống lâu hơn
    */
   async buildPaymentUrl(
-    bookingCode: string,
+    orderCode: string,
     totalAmount: number,
+    expiresAt?: Date | null,
   ): Promise<string> {
     const partnerCode = this.getRequiredEnv(ENV_VARS.MOMO_PARTNER_CODE);
     const accessKey = this.getRequiredEnv(ENV_VARS.MOMO_ACCESS_KEY);
@@ -61,8 +86,8 @@ export class MomoService {
     const ipnUrl = this.getRequiredEnv(ENV_VARS.MOMO_IPN_URL);
 
     const amount = Math.round(totalAmount).toString();
-    const orderInfo = `Thanh toan ve xem phim ${bookingCode}`;
-    const requestId = `${bookingCode}-${Date.now()}`;
+    const orderInfo = `Thanh toan ve xem phim ${orderCode}`;
+    const requestId = `${orderCode}-${Date.now()}`;
     const extraData = '';
     const requestType = 'payWithMethod';
 
@@ -71,7 +96,7 @@ export class MomoService {
       `amount=${amount}`,
       `extraData=${extraData}`,
       `ipnUrl=${ipnUrl}`,
-      `orderId=${bookingCode}`,
+      `orderId=${orderCode}`,
       `orderInfo=${orderInfo}`,
       `partnerCode=${partnerCode}`,
       `redirectUrl=${redirectUrl}`,
@@ -90,12 +115,19 @@ export class MomoService {
       storeId: 'cinema-store',
       requestId,
       amount: Number(amount),
-      orderId: bookingCode,
+      orderId: orderCode,
       orderInfo,
       redirectUrl,
       ipnUrl,
       lang: 'vi',
       requestType,
+      // MoMo tính hạn theo phút; làm tròn xuống để link hết hạn trước đơn
+      ...(expiresAt && {
+        orderExpireTime: Math.max(
+          1,
+          Math.floor((expiresAt.getTime() - Date.now()) / MINUTE_MS),
+        ),
+      }),
       extraData,
       signature,
     };
@@ -140,6 +172,81 @@ export class MomoService {
         'Không thể kết nối đến cổng thanh toán MoMo',
       );
     }
+  }
+
+  /**
+   * Hỏi thẳng MoMo kết quả của một lần thanh toán, dùng khi không nhận được IPN.
+   *
+   * @param orderCode Mã đã gửi sang MoMo lúc tạo link
+   * @returns Kết quả đã chuẩn hóa; UNKNOWN khi không hỏi được
+   */
+  async queryPayment(orderCode: string): Promise<IGatewayResult> {
+    try {
+      const partnerCode = this.getRequiredEnv(ENV_VARS.MOMO_PARTNER_CODE);
+      const accessKey = this.getRequiredEnv(ENV_VARS.MOMO_ACCESS_KEY);
+      const secretKey = this.getRequiredEnv(ENV_VARS.MOMO_SECRET_KEY);
+      const endpoint = this.getRequiredEnv(ENV_VARS.MOMO_ENDPOINT).replace(
+        /\/create$/,
+        '/query',
+      );
+      const requestId = `${orderCode}-Q${Date.now()}`;
+      const signature = crypto
+        .createHmac('sha256', secretKey)
+        .update(
+          `accessKey=${accessKey}&orderId=${orderCode}&partnerCode=${partnerCode}&requestId=${requestId}`,
+        )
+        .digest('hex');
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partnerCode,
+          requestId,
+          orderId: orderCode,
+          lang: 'vi',
+          signature,
+        }),
+        signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      });
+      const data = (await response.json()) as IMoMoQueryResponse;
+      // Không dùng câu trả lời của một giao dịch khác
+      if (data.orderId !== orderCode) {
+        return unpaidResult(EGatewayState.UNKNOWN);
+      }
+      return this.toGatewayResult(data);
+    } catch (error) {
+      this.logger.warn(
+        `Không tra cứu được giao dịch MoMo ${orderCode}: ${error instanceof Error ? error.message : 'lỗi không rõ'}`,
+      );
+      return unpaidResult(EGatewayState.UNKNOWN);
+    }
+  }
+
+  /** Quy mã kết quả MoMo (IPN hoặc tra cứu) về trạng thái chung. */
+  toGatewayResult(
+    data: Pick<IMoMoIpnPayload, 'resultCode' | 'amount' | 'transId'>,
+  ): IGatewayResult {
+    // Number('') và Number(null) bằng 0, trùng mã thành công, nên phải loại giá trị trống trước
+    const code =
+      data.resultCode === undefined ||
+      data.resultCode === null ||
+      data.resultCode === ''
+        ? NaN
+        : Number(data.resultCode);
+    if (code === MOMO_CODE_SUCCESS) {
+      return {
+        state: EGatewayState.PAID,
+        amount: Number(data.amount),
+        transactionCode: String(data.transId ?? ''),
+      };
+    }
+    if (code === MOMO_CODE_WAITING) {
+      return unpaidResult(EGatewayState.PENDING);
+    }
+    return unpaidResult(
+      MOMO_FAILED_CODES.has(code) ? EGatewayState.FAILED : EGatewayState.UNKNOWN,
+    );
   }
 
   /**
