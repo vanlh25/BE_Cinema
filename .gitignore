@@ -59,3 +59,12 @@ build_errors.txt
 lint_errors.txt
 *.pem
 *.tsbuildinfo
+
+# Không thuộc mã nguồn đồ án: công cụ trợ lý, bản sao lưu dữ liệu, file xuất, báo cáo và script tạm
+.claude/
+.agents/
+db-backup*/
+postman-export/
+Viet-BaoCao/
+*.docx
+_q.js
