@@ -186,19 +186,39 @@ export class TicketService {
       );
     }
 
-    // Chặn xóa cứng khi bảng giá đã phát sinh vé để tránh lỗi khóa ngoại PostgreSQL
-    const usedTicketCount = await this.ticketRepository.count({
-      where: { ticketPriceId: id },
-    });
-    if (usedTicketCount > 0) {
-      throw new CustomException(
-        HttpStatus.CONFLICT,
-        'TICKET_PRICE_IN_USE',
-        'Không thể xóa mức giá đã được sử dụng để xuất vé',
-      );
-    }
+    await this.dataSource.transaction(async (manager) => {
+      // Bước 1: Khóa dòng giá để không có đơn mới nào kịp chốt mức giá này trong lúc xóa
+      await manager.findOne(TicketPrice, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
 
-    await this.ticketPriceRepository.remove(ticketPrice);
+      // Bước 2: Vé đã xuất và đơn đang chờ trả tiền đều còn cần mức giá này
+      const usedTicketCount = await manager.count(Ticket, {
+        where: { ticketPriceId: id },
+      });
+      if (usedTicketCount > 0) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'TICKET_PRICE_IN_USE',
+          'Không thể xóa mức giá đã được sử dụng để xuất vé',
+        );
+      }
+      const pendingSeatCount = await manager.count(SeatHold, {
+        where: {
+          ticketPriceId: id,
+          booking: { status: EBookingStatus.PENDING },
+        },
+      });
+      if (pendingSeatCount > 0) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'TICKET_PRICE_IN_USE',
+          'Có đơn đang chờ thanh toán theo mức giá này, vui lòng thử lại sau vài phút',
+        );
+      }
+      await manager.delete(TicketPrice, { id });
+    });
     return new ApiResponse(true, 'Xóa giá vé thành công', null);
   }
 
@@ -666,7 +686,7 @@ export class TicketService {
       );
     }
 
-    // Bước 3: Tính dayType theo múi giờ Việt Nam và nạp batch bảng giá 1 lần (tránh N+1)
+    // Bước 3: Bảng giá chỉ còn dùng cho đơn tạo trước khi có giá chốt trên ghế
     const dayType = this.getVietnamDayType(
       showtime?.publicStartTime ?? new Date(),
     );
@@ -688,8 +708,10 @@ export class TicketService {
     // Bước 4: Khởi tạo danh sách vé với mã QR sinh từ crypto.randomBytes
     const newTickets: Ticket[] = seatHolds.map((hold) => {
       const roomType = hold.seat?.room?.roomType;
-      const ticketPrice = roomType ? priceByRoomType.get(roomType) : undefined;
-      if (!ticketPrice) {
+      const currentPrice = roomType ? priceByRoomType.get(roomType) : undefined;
+      const price = hold.price ?? currentPrice?.price;
+      const ticketPriceId = hold.ticketPriceId ?? currentPrice?.id;
+      if (price === undefined || ticketPriceId === undefined) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'TICKET_PRICE_NOT_FOUND',
@@ -701,8 +723,8 @@ export class TicketService {
         bookingId: booking.id,
         seatId: hold.seatId,
         showtimeId: booking.showtimeId,
-        ticketPriceId: ticketPrice.id,
-        price: ticketPrice.price,
+        ticketPriceId,
+        price,
         qrCode: this.generateSecureQrCode(),
         status: ETicketStatus.ACTIVE,
         isCheckedIn: false,
