@@ -1,3 +1,4 @@
+import type { SeatOwner } from '../../core/security/guest/booking-actor';
 import {
   Injectable,
   Logger,
@@ -65,6 +66,22 @@ const EXTEND_SEATS_TTL_BY_OWNER_LUA = `
     end
   end
   return updated
+`;
+
+// Lua script đổi chủ khóa ghế, kiểm tra hết rồi mới đổi để không chuyển dở dang
+const TRANSFER_SEATS_LUA = `
+  for i = 1, #KEYS do
+    if redis.call('GET', KEYS[i]) ~= ARGV[1] then
+      return 0
+    end
+  end
+  for i = 1, #KEYS do
+    local ttl = redis.call('PTTL', KEYS[i])
+    if ttl > 0 then
+      redis.call('SET', KEYS[i], ARGV[2], 'PX', ttl)
+    end
+  end
+  return 1
 `;
 
 // Lua script giải phóng distributed lock an toàn theo đúng token đã khóa
@@ -189,14 +206,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    *
    * @param showtimeId ID suất chiếu
    * @param seatIds Danh sách ID ghế cần giữ (đã lọc trùng)
-   * @param userId ID người giữ ghế
+   * @param owner ID tài khoản hoặc phiên khách của người giữ ghế
    * @param ttlSeconds Thời gian giữ ghế tính bằng giây
    * @returns Kết quả giữ ghế kèm danh sách seatId bị người khác giữ (nếu thất bại)
    */
   async holdSeatsAtomic(
     showtimeId: number,
     seatIds: number[],
-    userId: number,
+    owner: SeatOwner,
     ttlSeconds = DEFAULT_SEAT_HOLD_TTL_SECONDS,
   ): Promise<IHoldSeatsAtomicResult> {
     if (seatIds.length === 0) {
@@ -209,7 +226,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       HOLD_SEATS_ATOMIC_LUA,
       keys.length,
       ...keys,
-      String(userId),
+      String(owner),
       String(ttlSeconds),
     )) as number[];
 
@@ -245,13 +262,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    *
    * @param showtimeId ID suất chiếu
    * @param seatIds Danh sách ID ghế cần kiểm tra
-   * @returns Bản đồ ánh xạ seatId -> userId đang giữ (hoặc null nếu hết hạn/trống)
+   * @returns Bản đồ ánh xạ seatId -> chủ đang giữ (hoặc null nếu hết hạn/trống)
    */
   async getSeatHolders(
     showtimeId: number,
     seatIds: number[],
-  ): Promise<Map<number, number | null>> {
-    const holders = new Map<number, number | null>();
+  ): Promise<Map<number, SeatOwner | null>> {
+    const holders = new Map<number, SeatOwner | null>();
     if (seatIds.length === 0) {
       return holders;
     }
@@ -261,10 +278,40 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
     seatIds.forEach((seatId, index) => {
       const rawValue = values[index];
-      holders.set(seatId, rawValue ? Number(rawValue) : null);
+      holders.set(seatId, this.parseSeatOwner(rawValue));
     });
 
     return holders;
+  }
+
+  /** Tài khoản được lưu bằng số, phiên khách lưu bằng chuỗi có tiền tố chữ. */
+  private parseSeatOwner(value: string | null): SeatOwner | null {
+    if (!value) {
+      return null;
+    }
+    return /^\d+$/.test(value) ? Number(value) : value;
+  }
+
+  /**
+   * Chuyển khóa ghế sang chủ mới mà giữ nguyên thời gian còn lại; sai chủ một ghế thì không chuyển ghế nào.
+   *
+   * @returns true khi mọi ghế đã được chuyển
+   */
+  async transferSeats(
+    showtimeId: number,
+    seatIds: number[],
+    from: SeatOwner,
+    to: SeatOwner,
+  ): Promise<boolean> {
+    const keys = seatIds.map((id) => this.seatHoldKey(showtimeId, id));
+    const moved = await this.client.eval(
+      TRANSFER_SEATS_LUA,
+      keys.length,
+      ...keys,
+      String(from),
+      String(to),
+    );
+    return Number(moved) === 1;
   }
 
   /**
@@ -290,13 +337,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    *
    * @param showtimeId ID suất chiếu
    * @param seatIds Danh sách ghế cần giải phóng
-   * @param userId ID chủ sở hữu lock kỳ vọng
+   * @param owner ID tài khoản hoặc phiên khách của chủ sở hữu lock kỳ vọng
    * @returns Số lượng ghế thực tế đã được xóa khỏi Redis
    */
   async releaseSeatsByOwner(
     showtimeId: number,
     seatIds: number[],
-    userId: number,
+    owner: SeatOwner,
   ): Promise<number> {
     if (seatIds.length === 0) {
       return 0;
@@ -307,7 +354,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       RELEASE_SEATS_BY_OWNER_LUA,
       keys.length,
       ...keys,
-      String(userId),
+      String(owner),
     )) as number;
 
     return Number(releasedCount) || 0;
@@ -318,14 +365,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    *
    * @param showtimeId ID suất chiếu
    * @param seatIds Danh sách ghế cần gia hạn
-   * @param userId ID chủ sở hữu lock
+   * @param owner ID tài khoản hoặc phiên khách của chủ sở hữu lock
    * @param ttlSeconds Thời hạn TTL mới tính bằng giây
    * @returns Số lượng ghế đã gia hạn thành công
    */
   async extendSeatHoldTTL(
     showtimeId: number,
     seatIds: number[],
-    userId: number,
+    owner: SeatOwner,
     ttlSeconds = DEFAULT_SEAT_HOLD_TTL_SECONDS,
   ): Promise<number> {
     if (seatIds.length === 0) {
@@ -337,7 +384,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       EXTEND_SEATS_TTL_BY_OWNER_LUA,
       keys.length,
       ...keys,
-      String(userId),
+      String(owner),
       String(ttlSeconds),
     )) as number;
 
@@ -464,7 +511,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     ttlSeconds: number,
   ): Promise<void> {
     const pipeline = this.client.pipeline();
-    pipeline.set(this.otpKey(purpose, normalizedEmail), otpCode, 'EX', ttlSeconds);
+    pipeline.set(
+      this.otpKey(purpose, normalizedEmail),
+      otpCode,
+      'EX',
+      ttlSeconds,
+    );
     // Reset bộ đếm số lần nhập sai mỗi khi cấp mã OTP mới hợp lệ
     pipeline.del(this.otpAttemptsKey(purpose, normalizedEmail));
     await pipeline.exec();
