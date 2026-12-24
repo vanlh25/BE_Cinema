@@ -29,14 +29,19 @@ import {
   UpdateCinemaDto,
 } from './dto/cinema.dto';
 import { CreateRoomDto, UpdateRoomDto } from './dto/room.dto';
+import { UpdateRoomLayoutDto } from './dto/room-layout.dto';
 import { GenerateSeatsDto, UpdateSeatStatusDto } from './dto/seat.dto';
 import { Cinema } from './entities/cinema.entity';
 import { Room } from './entities/room.entity';
 import { Seat } from './entities/seat.entity';
+import { IRoomLayoutResponse, RoomLayoutService } from './room-layout.service';
 
 @Controller('cinemas')
 export class CinemaController {
-  constructor(private readonly cinemaService: CinemaService) {}
+  constructor(
+    private readonly cinemaService: CinemaService,
+    private readonly roomLayoutService: RoomLayoutService,
+  ) {}
 
   // ─── ROOM & SEAT STATIC PREFIX ROUTES (ĐẶT TRƯỚC :id) ─────────────────
 
@@ -86,6 +91,27 @@ export class CinemaController {
     @Param('roomId', ParseIntPipe) roomId: number,
   ): Promise<ApiResponse<Seat[]>> {
     return this.cinemaService.getSeatsByRoomId(roomId);
+  }
+
+  @Get('rooms/:roomId/layout')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async getRoomLayout(
+    @Param('roomId', ParseIntPipe) roomId: number,
+  ): Promise<ApiResponse<IRoomLayoutResponse>> {
+    return this.roomLayoutService.getLayout(roomId);
+  }
+
+  @Put('rooms/:roomId/layout')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async updateRoomLayout(
+    @Param('roomId', ParseIntPipe) roomId: number,
+    @Body() dto: UpdateRoomLayoutDto,
+  ): Promise<ApiResponse<IRoomLayoutResponse>> {
+    return this.roomLayoutService.updateLayout(roomId, dto);
   }
 
   @Patch('rooms/:roomId/seats/:seatId/status')

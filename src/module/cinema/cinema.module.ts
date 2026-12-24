@@ -11,6 +11,7 @@ import { Cinema } from './entities/cinema.entity';
 import { RoomTypeConfig } from './entities/room-type-config.entity';
 import { Room } from './entities/room.entity';
 import { Seat } from './entities/seat.entity';
+import { RoomLayoutService } from './room-layout.service';
 
 @Module({
   imports: [
@@ -27,7 +28,7 @@ import { Seat } from './entities/seat.entity';
     CloudinaryModule,
   ],
   controllers: [CinemaController],
-  providers: [CinemaService],
+  providers: [CinemaService, RoomLayoutService],
   exports: [CinemaService],
 })
 export class CinemaModule {}
