@@ -15,7 +15,10 @@ import {
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { EMovieFormat } from '../../movie/enums/movie.enum';
-import { EShowtimeStatus } from '../enums/EShowTimeStatus.enum';
+import {
+  ELanguageVersion,
+  EShowtimeStatus,
+} from '../enums/EShowTimeStatus.enum';
 
 export const MAX_BULK_TIME_SLOTS = 20;
 const TIME_SLOT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -103,6 +106,10 @@ export class CreateShowtimeDto {
   @IsOptional()
   @IsBoolean()
   isConfirmed?: boolean;
+
+  @IsOptional()
+  @IsEnum(ELanguageVersion, { message: 'Loại phụ đề, lồng tiếng không hợp lệ' })
+  languageVersion?: ELanguageVersion;
 }
 
 export class UpdateShowtimeDto {
@@ -139,6 +146,10 @@ export class UpdateShowtimeDto {
   @IsOptional()
   @IsBoolean()
   isEarlyScreening?: boolean;
+
+  @IsOptional()
+  @IsEnum(ELanguageVersion, { message: 'Loại phụ đề, lồng tiếng không hợp lệ' })
+  languageVersion?: ELanguageVersion;
 }
 
 export class BulkCreateShowtimeDto {
@@ -207,4 +218,8 @@ export class BulkCreateShowtimeDto {
   @IsOptional()
   @IsBoolean()
   isConfirmed?: boolean;
+
+  @IsOptional()
+  @IsEnum(ELanguageVersion, { message: 'Loại phụ đề, lồng tiếng không hợp lệ' })
+  languageVersion?: ELanguageVersion;
 }
