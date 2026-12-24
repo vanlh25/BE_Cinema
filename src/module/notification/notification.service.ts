@@ -82,7 +82,7 @@ export class NotificationService {
   }
 
   /**
-   * Lắng nghe sự kiện suất chiếu bị thay đổi giờ/phòng chiếu.
+   * Lắng nghe sự kiện suất chiếu bị đổi giờ.
    */
   @OnEvent('showtime.changed')
   async handleShowtimeChanged(payload: IShowtimeEventPayload): Promise<void> {
@@ -90,7 +90,7 @@ export class NotificationService {
       payload.showtimeId,
       'Thay đổi thông tin suất chiếu',
       (bookingCode) =>
-        `Suất chiếu phim "${payload.movieTitle}" của đơn hàng ${bookingCode} vừa có sự thay đổi về giờ hoặc phòng chiếu. Vui lòng kiểm tra lại chi tiết vé.`,
+        `Suất chiếu phim "${payload.movieTitle}" của đơn hàng ${bookingCode} đã đổi giờ. Mở chi tiết đơn để xem giờ mới và chọn giữ vé hoặc hoàn tiền.`,
       '/booking-history',
     );
   }
