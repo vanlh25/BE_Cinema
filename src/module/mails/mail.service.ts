@@ -21,6 +21,16 @@ export interface IBookingConfirmationEmailPayload {
   tickets: IBookingEmailTicketItem[];
 }
 
+export interface INoticeEmailPayload {
+  toEmail: string;
+  customerName: string;
+  subject: string;
+  paragraphs: string[];
+  // Các dòng thông tin dạng nhãn và giá trị
+  details: Array<[string, string]>;
+  action?: { label: string; url: string };
+}
+
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const QR_IMAGE_WIDTH = 220;
 
@@ -179,6 +189,9 @@ export class MailService {
               Vui lòng xuất trình mã QR bên dưới cho nhân viên soát vé trước giờ chiếu.
             </p>
             ${ticketCardsHtml.join('')}
+            <p style="margin: 20px 0 0 0; font-size: 13px; color: #4b5563;">
+              Vé đã thanh toán không hủy và không đổi được. Tiền chỉ được hoàn khi rạp hủy hoặc đổi giờ suất chiếu.
+            </p>
           </div>
         </div>
       `,
@@ -188,6 +201,48 @@ export class MailService {
     this.logger.log(
       `Đã gửi email vé điện tử (${payload.tickets.length} QR) cho đơn ${payload.bookingCode}`,
     );
+  }
+
+  /**
+   * Gửi email thông báo ngắn: hủy suất, đổi giờ, đã hoàn tiền.
+   *
+   * @param payload Nội dung thuần chữ, mọi giá trị đều được escape trước khi chèn vào HTML
+   */
+  async sendNoticeEmail(payload: INoticeEmailPayload): Promise<void> {
+    const paragraphs = payload.paragraphs
+      .map((text) => `<p style="line-height: 1.6;">${this.escapeHtml(text)}</p>`)
+      .join('');
+    const details = payload.details
+      .map(
+        ([label, value]) => `
+              <tr>
+                <td style="padding: 8px 0; color: #6b7280;">${this.escapeHtml(label)}</td>
+                <td style="padding: 8px 0; font-weight: bold;">${this.escapeHtml(value)}</td>
+              </tr>`,
+      )
+      .join('');
+    const action = payload.action
+      ? `<p style="margin: 24px 0;"><a href="${this.escapeHtml(payload.action.url)}" style="display: inline-block; padding: 12px 20px; background-color: #b91c1c; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;">${this.escapeHtml(payload.action.label)}</a></p>`
+      : '';
+
+    await this.mailerService.sendMail({
+      to: payload.toEmail,
+      subject: `[Cinema Booking] ${payload.subject}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+          <div style="background-color: #111827; padding: 22px; text-align: center; color: #ffffff;">
+            <h2 style="margin: 0;">${this.escapeHtml(payload.subject)}</h2>
+          </div>
+          <div style="padding: 24px; background-color: #ffffff; color: #1f2937;">
+            <p>Xin chào <strong>${this.escapeHtml(payload.customerName || payload.toEmail)}</strong>,</p>
+            ${paragraphs}
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">${details}
+            </table>
+            ${action}
+          </div>
+        </div>
+      `,
+    });
   }
 
   /**
