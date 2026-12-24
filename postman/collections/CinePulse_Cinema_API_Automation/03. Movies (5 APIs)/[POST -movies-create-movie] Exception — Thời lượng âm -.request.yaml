@@ -9,7 +9,7 @@ body:
   content: |-
     {
       "name": "",
-      "genre": "",
+      "genres": [],
       "duration": -10
     }
 auth:

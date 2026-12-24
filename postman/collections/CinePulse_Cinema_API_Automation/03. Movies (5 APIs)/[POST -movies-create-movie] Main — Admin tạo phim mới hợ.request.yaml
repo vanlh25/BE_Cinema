@@ -9,7 +9,7 @@ body:
   content: |-
     {
       "name": "Postman QA Test Film 2026",
-      "genre": "Hành động",
+      "genres": ["Hành động", "Phiêu lưu"],
       "duration": 118,
       "director": "Christopher Nolan",
       "actors": [
@@ -18,7 +18,7 @@ body:
       ],
       "description": "Phim kiểm thử tự động Postman sẽ được xóa sạch sau khi test.",
       "language": "Tiếng Anh - Phụ đề Việt",
-      "ageLimit": 13,
+      "ageRating": "T13",
       "status": "COMING_SOON",
       "releaseDate": "2027-01-09",
       "screeningEndDate": "2027-02-18",

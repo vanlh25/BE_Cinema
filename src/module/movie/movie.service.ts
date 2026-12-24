@@ -19,7 +19,8 @@ import {
   UpdateMovieRequestDto,
 } from './dto/movie.dto';
 import { Movie } from './entities/movie.entity';
-import { EMovieStatus } from './enums/movie.enum';
+import { EAgeRating, EMovieStatus } from './enums/movie.enum';
+import { MIN_AGE_BY_RATING, MOVIE_GENRES } from './movie.constants';
 
 export interface IMovieListItemResponse {
   id: number;
@@ -29,10 +30,12 @@ export interface IMovieListItemResponse {
   releaseDate: Date;
   screeningEndDate: Date | null;
   genre: string;
+  genres: string[];
   director: string;
   cast: string;
   language: string;
   ageLimit: number;
+  ageRating: EAgeRating;
   durationMinutes: number;
   description: string;
   trailerUrl: string;
@@ -83,11 +86,13 @@ export class MovieService {
       durationMinutes: request.duration,
       releaseDate: request.releaseDate,
       screeningEndDate: request.screeningEndDate ?? null,
-      genre: request.genre.trim(),
+      genres: request.genres,
+      genre: request.genres.join(', '),
       director: request.director,
       cast: request.actors ? request.actors.join(', ') : '',
       language: request.language,
-      ageLimit: request.ageLimit,
+      ageRating: request.ageRating ?? EAgeRating.P,
+      ageLimit: MIN_AGE_BY_RATING[request.ageRating ?? EAgeRating.P],
     });
 
     const savedMovie = await this.movieRepository.save(newMovie);
@@ -143,11 +148,17 @@ export class MovieService {
     if (request.screeningEndDate !== undefined) {
       movie.screeningEndDate = request.screeningEndDate;
     }
-    if (request.genre !== undefined) movie.genre = request.genre.trim();
+    if (request.genres !== undefined) {
+      movie.genres = request.genres;
+      movie.genre = request.genres.join(', ');
+    }
     if (request.director !== undefined) movie.director = request.director;
     if (request.actors !== undefined) movie.cast = request.actors.join(', ');
     if (request.language !== undefined) movie.language = request.language;
-    if (request.ageLimit !== undefined) movie.ageLimit = request.ageLimit;
+    if (request.ageRating !== undefined) {
+      movie.ageRating = request.ageRating;
+      movie.ageLimit = MIN_AGE_BY_RATING[request.ageRating];
+    }
 
     const updatedMovie = await this.dataSource.transaction(async (manager) => {
       const saved = await manager.save(Movie, movie);
@@ -214,13 +225,37 @@ export class MovieService {
     return new ApiResponse(true, 'Lấy thông tin phim thành công', movie);
   }
 
+  /** Các thể loại đang có phim để khách chọn lọc, không hiện thể loại rỗng. */
+  async getPublicGenres(): Promise<ApiResponse<string[]>> {
+    const rows = await this.movieRepository
+      .createQueryBuilder('movie')
+      .select('DISTINCT unnest(movie.genres)', 'genre')
+      .where('movie.status != :stopped', { stopped: EMovieStatus.STOPPED })
+      .getRawMany<{ genre: string }>();
+    const used = new Set(rows.map((row) => row.genre));
+    return new ApiResponse(
+      true,
+      'Lấy danh sách thể loại thành công',
+      MOVIE_GENRES.filter((genre) => used.has(genre)),
+    );
+  }
+
   /**
    * Lấy danh sách phim có phân trang, whitelist cột sắp xếp và lọc theo thể loại/trạng thái/từ khóa.
    */
   async getAllMovies(
     query: GetMoviesQueryDto,
   ): Promise<ApiResponse<IMovieListItemResponse[]>> {
-    const { page, pageSize, sortBy, genres, status, search } = query;
+    const {
+      page,
+      pageSize,
+      sortBy,
+      sortOrder,
+      isPublic,
+      genres,
+      status,
+      search,
+    } = query;
     const skip = (page - 1) * pageSize;
 
     // Whitelist cột sắp xếp để chống lỗi EntityPropertyNotFoundError khi truyền tên cột bất kỳ
@@ -229,17 +264,29 @@ export class MovieService {
 
     const qb = this.movieRepository
       .createQueryBuilder('movie')
-      .orderBy(sortColumn, 'DESC')
-      .addOrderBy('movie.id', 'DESC')
       .skip(skip)
       .take(pageSize);
 
-    if (genres && genres.length > 0) {
-      // So khớp không phân biệt hoa thường và dấu tiếng Việt
-      qb.andWhere(
-        'lower(unaccent(movie.genre)) IN (SELECT lower(unaccent(g)) FROM unnest(ARRAY[:...genres]) AS g)',
-        { genres },
+    if (isPublic && sortColumn === 'movie.id') {
+      // Mặc định của trang khách: phim đang chiếu trước, trong mỗi nhóm phim mới hơn đứng trước
+      qb.orderBy('movie.status', 'ASC').addOrderBy(
+        'movie.releaseDate',
+        'DESC',
+        'NULLS LAST',
       );
+    } else {
+      qb.orderBy(sortColumn, sortOrder);
+    }
+    qb.addOrderBy('movie.id', 'DESC');
+    if (isPublic) {
+      qb.andWhere('movie.status != :stopped', {
+        stopped: EMovieStatus.STOPPED,
+      });
+    }
+
+    if (genres && genres.length > 0) {
+      // Phim có ít nhất một trong các thể loại đã chọn, dùng được chỉ mục GIN
+      qb.andWhere('movie.genres && ARRAY[:...genres]::text[]', { genres });
     }
 
     if (status) {
@@ -267,10 +314,12 @@ export class MovieService {
       releaseDate: movie.releaseDate,
       screeningEndDate: movie.screeningEndDate,
       genre: movie.genre,
+      genres: movie.genres,
       director: movie.director,
       cast: movie.cast,
       language: movie.language,
       ageLimit: movie.ageLimit,
+      ageRating: movie.ageRating,
       durationMinutes: movie.durationMinutes,
       description: movie.description,
       trailerUrl: movie.trailerUrl,

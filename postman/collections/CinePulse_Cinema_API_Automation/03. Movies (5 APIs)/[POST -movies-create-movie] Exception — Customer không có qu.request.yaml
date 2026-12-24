@@ -9,7 +9,7 @@ body:
   content: |-
     {
       "name": "Forbidden Movie",
-      "genre": "Hài",
+      "genres": ["Hài"],
       "duration": 90
     }
 auth:
