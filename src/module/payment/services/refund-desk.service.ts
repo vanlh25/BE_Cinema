@@ -4,6 +4,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { ApiResponse } from '../../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../../core/exceptions/custom.exception';
+import { getBookingContact } from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
 import { MailService } from '../../mails/mail.service';
 import { ENotificationType } from '../../notification/enums/notification.enum';
@@ -28,9 +29,7 @@ export class RefundDeskService {
   ) {}
 
   /** Danh sách khoản hoàn có lọc và phân trang; khoản chờ lâu nhất đứng đầu khi lọc theo chờ hoàn. */
-  async getRefunds(
-    query: GetRefundsQueryDto,
-  ): Promise<ApiResponse<Refund[]>> {
+  async getRefunds(query: GetRefundsQueryDto): Promise<ApiResponse<Refund[]>> {
     const { page, pageSize, status, reason, method, search } = query;
     // Chỉ lấy cột cần hiển thị, tránh trả mật khẩu và dữ liệu riêng của khách
     const builder = this.refundRepository
@@ -44,6 +43,9 @@ export class RefundDeskService {
         'booking.id',
         'booking.bookingCode',
         'booking.status',
+        'booking.guestName',
+        'booking.guestEmail',
+        'booking.guestPhone',
         'customer.id',
         'customer.fullName',
         'customer.email',
@@ -70,18 +72,23 @@ export class RefundDeskService {
       // Thoát ký tự đại diện để khách nhập % hay _ không làm sai kết quả
       const keyword = `%${search.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
       builder.andWhere(
-        `(booking.bookingCode ILIKE :keyword OR customer.email ILIKE :keyword OR unaccent(customer.fullName) ILIKE unaccent(:keyword))`,
+        `(booking.bookingCode ILIKE :keyword OR customer.email ILIKE :keyword OR unaccent(customer.fullName) ILIKE unaccent(:keyword) OR booking.guestEmail ILIKE :keyword OR booking.guestPhone ILIKE :keyword OR unaccent(booking.guestName) ILIKE unaccent(:keyword))`,
         { keyword },
       );
     }
 
     const [refunds, totalItems] = await builder.getManyAndCount();
-    return new ApiResponse(true, 'Lấy danh sách hoàn tiền thành công', refunds, {
-      page,
-      pageSize,
-      totalItems,
-      totalPages: Math.ceil(totalItems / pageSize),
-    });
+    return new ApiResponse(
+      true,
+      'Lấy danh sách hoàn tiền thành công',
+      refunds,
+      {
+        page,
+        pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / pageSize),
+      },
+    );
   }
 
   /**
@@ -163,26 +170,32 @@ export class RefundDeskService {
   }
 
   /** Báo khách sau khi đã lưu; lỗi email không được làm hỏng việc ghi nhận. */
-  private async tellCustomer(refund: Refund, refundCode: string): Promise<void> {
+  private async tellCustomer(
+    refund: Refund,
+    refundCode: string,
+  ): Promise<void> {
     try {
       const booking = await this.dataSource.getRepository(Booking).findOne({
         where: { id: refund.bookingId },
         relations: ['user'],
       });
-      if (!booking?.user) {
+      const contact = booking && getBookingContact(booking);
+      if (!booking || !contact) {
         return;
       }
       const amount = refund.amount.toLocaleString('vi-VN');
-      this.eventEmitter.emit('notification.create', {
-        userId: booking.user.id,
-        subject: 'Đã hoàn tiền',
-        content: `Chúng tôi đã hoàn ${amount} đ cho đơn ${booking.bookingCode}. Mã giao dịch: ${refundCode}.`,
-        type: ENotificationType.SYSTEM,
-        link: '/booking-history',
-      });
+      if (booking.userId) {
+        this.eventEmitter.emit('notification.create', {
+          userId: booking.userId,
+          subject: 'Đã hoàn tiền',
+          content: `Chúng tôi đã hoàn ${amount} đ cho đơn ${booking.bookingCode}. Mã giao dịch: ${refundCode}.`,
+          type: ENotificationType.SYSTEM,
+          link: '/booking-history',
+        });
+      }
       await this.mailService.sendNoticeEmail({
-        toEmail: booking.user.email,
-        customerName: booking.user.fullName,
+        toEmail: contact.email,
+        customerName: contact.name,
         subject: `Đã hoàn tiền đơn ${booking.bookingCode}`,
         paragraphs: [
           'Chúng tôi đã chuyển trả tiền cho đơn của bạn. Tùy ngân hàng hoặc ví, tiền có thể cần thêm vài ngày để hiện trong tài khoản.',

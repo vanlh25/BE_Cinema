@@ -3,6 +3,12 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CustomException } from '../../../core/exceptions/custom.exception';
+import {
+  canEarnPoints,
+  getBookingContact,
+  getBookingPath,
+  getSeatLockOwner,
+} from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import {
@@ -94,7 +100,8 @@ export class PaymentSettlementService {
       const found = await manager.findOne(PaymentTransaction, {
         where: { id: transactionId },
       });
-      const booking = found && (await this.lockBooking(manager, found.bookingId));
+      const booking =
+        found && (await this.lockBooking(manager, found.bookingId));
       const transaction = await manager.findOne(PaymentTransaction, {
         where: { id: transactionId },
       });
@@ -444,8 +451,10 @@ export class PaymentSettlementService {
     );
 
     // Bước 3: Cộng điểm tích lũy, tên cột phải để trong ngoặc kép theo PostgreSQL
-    const pointsEarned = Math.floor(booking.totalAmount * LOYALTY_EARN_RATE);
-    if (pointsEarned > 0 && booking.userId) {
+    const pointsEarned = canEarnPoints(booking)
+      ? Math.floor(booking.totalAmount * LOYALTY_EARN_RATE)
+      : 0;
+    if (pointsEarned > 0) {
       await manager
         .createQueryBuilder()
         .update(User)
@@ -493,7 +502,8 @@ export class PaymentSettlementService {
           'user',
         ],
       });
-      if (!booking?.user?.email || tickets.length === 0) {
+      const contact = booking && getBookingContact(booking);
+      if (!booking || !contact || tickets.length === 0) {
         return;
       }
       const emailTickets = tickets
@@ -506,8 +516,9 @@ export class PaymentSettlementService {
         }));
 
       await this.mailService.sendBookingConfirmationEmail({
-        toEmail: booking.user.email,
-        customerName: booking.user.fullName || booking.user.email,
+        toEmail: contact.email,
+        customerName: contact.name,
+        orderPath: getBookingPath(booking),
         bookingCode: booking.bookingCode,
         movieTitle: booking.showtime?.movie?.title ?? 'Phim',
         cinemaName: booking.showtime?.room?.cinema?.name ?? 'Rạp chiếu',
@@ -531,7 +542,7 @@ export class PaymentSettlementService {
     seatIds: number[],
   ): Promise<void> {
     try {
-      const holderId = booking.staffId ?? booking.userId;
+      const holderId = getSeatLockOwner(booking);
       if (seatIds.length > 0 && holderId) {
         await this.redisService.releaseSeatsByOwner(
           booking.showtimeId,

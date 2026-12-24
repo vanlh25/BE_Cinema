@@ -4,7 +4,11 @@ import { randomBytes, randomUUID } from 'crypto';
 import { DataSource, EntityManager, Not, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import type { BookingActor } from '../../core/security/guest/booking-actor';
+import {
+  getBookingContact,
+  isBookingOwner,
+} from '../booking/utils/booking-owner';
 import { canOperateCinema } from '../../core/security/roles/staff-scope';
 import { Booking } from '../booking/entities/booking.entity';
 import {
@@ -126,7 +130,7 @@ export class PaymentService {
   // ─── PREPARE CHECKOUT ─────────────────────────────────────────────────
 
   async prepareCheckout(
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     bookingId: number,
   ): Promise<ApiResponse<IPrepareCheckoutResponse>> {
     const booking = await this.bookingRepository.findOne({
@@ -221,7 +225,7 @@ export class PaymentService {
       expiredAt: booking.expiredAt,
       secondsRemaining,
       customerId: booking.userId ?? null,
-      customerName: booking.user?.fullName || booking.user?.email || null,
+      customerName: getBookingContact(booking)?.name ?? null,
       loyaltyPoints: booking.user?.loyaltyPoints || 0,
     });
   }
@@ -233,7 +237,7 @@ export class PaymentService {
    * Tự động xử lý hoàn tất trực tiếp nếu tổng tiền sau giảm giá bằng 0 VNĐ hoặc thu tiền mặt tại quầy.
    */
   async createPaymentUrl(
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     dto: CreatePaymentUrlDto,
     ipAddr: string,
   ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
@@ -514,7 +518,7 @@ export class PaymentService {
 
   /** Tra cứu trạng thái theo ID đơn, chỉ chủ đơn và nhân viên được xem. */
   async getPaymentStatus(
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     bookingId: number,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
     return this.readPaymentStatus(currentUser, { id: bookingId });
@@ -522,7 +526,7 @@ export class PaymentService {
 
   /** Tra cứu trạng thái theo mã đơn, dùng ở trang kết quả sau khi rời cổng. */
   async getPaymentStatusByBookingCode(
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     bookingCode: string,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
     return this.readPaymentStatus(currentUser, {
@@ -531,7 +535,7 @@ export class PaymentService {
   }
 
   private async readPaymentStatus(
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     where: Pick<Booking, 'id'> | Pick<Booking, 'bookingCode'>,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
     // Bước 1: Tải đơn và kiểm tra quyền xem trước khi làm bất cứ việc gì khác
@@ -687,7 +691,10 @@ export class PaymentService {
     orderCode: string,
     paypalToken: string,
   ): Promise<PaymentTransaction | null> {
-    const transaction = await this.findAttempt(orderCode, EPaymentMethod.PAYPAL);
+    const transaction = await this.findAttempt(
+      orderCode,
+      EPaymentMethod.PAYPAL,
+    );
     if (!transaction || transaction.gatewayOrderId !== paypalToken) {
       this.logger.warn(`PayPal: mã xác nhận không khớp giao dịch ${orderCode}`);
       return null;
@@ -728,11 +735,10 @@ export class PaymentService {
 
   private assertCanOperateBooking(
     booking: Booking,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
   ): void {
     const isAuthorized =
-      booking.userId === currentUser.id ||
-      booking.staffId === currentUser.id ||
+      isBookingOwner(booking, currentUser) ||
       currentUser.role === EUserRole.ADMIN;
     if (!isAuthorized) {
       throw new CustomException(
@@ -745,12 +751,10 @@ export class PaymentService {
 
   private assertCanViewBooking(
     booking: Booking,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
   ): void {
-    const isOwner =
-      booking.userId === currentUser.id || booking.staffId === currentUser.id;
     if (
-      !isOwner &&
+      !isBookingOwner(booking, currentUser) &&
       !canOperateCinema(currentUser, booking.showtime?.room?.cinemaId)
     ) {
       throw new CustomException(

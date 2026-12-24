@@ -14,11 +14,12 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
-import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
-import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
+import type { BookingActor } from '../../core/security/guest/booking-actor';
+import { CurrentActor } from '../../core/security/guest/booking-actor.decorator';
+import { BookingActorGuard } from '../../core/security/guest/booking-actor.guard';
 import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
 import {
   ICreatePaymentUrlResponse,
@@ -38,46 +39,47 @@ export class PaymentController {
   ) {}
 
   @Get('prepare/:bookingId')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async prepareCheckout(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('bookingId', ParseIntPipe) bookingId: number,
   ): Promise<ApiResponse<IPrepareCheckoutResponse>> {
-    return this.paymentService.prepareCheckout(req.user, bookingId);
+    return this.paymentService.prepareCheckout(actor, bookingId);
   }
 
   @Post('checkout')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async createPaymentUrl(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
+    @Req() req: Request,
     @Body() dto: CreatePaymentUrlDto,
   ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
     const clientIp = this.extractClientIpv4(req);
-    return this.paymentService.createPaymentUrl(req.user, dto, clientIp);
+    return this.paymentService.createPaymentUrl(actor, dto, clientIp);
   }
 
   @Get('status/:bookingId')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async getPaymentStatus(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('bookingId', ParseIntPipe) bookingId: number,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
-    return this.paymentService.getPaymentStatus(req.user, bookingId);
+    return this.paymentService.getPaymentStatus(actor, bookingId);
   }
 
   @Get('status-by-code/:bookingCode')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(BookingActorGuard)
   @HttpCode(HttpStatus.OK)
   async getPaymentStatusByCode(
-    @Req() req: IAuthenticatedRequest,
+    @CurrentActor() actor: BookingActor,
     @Param('bookingCode') bookingCode: string,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
     return this.paymentService.getPaymentStatusByBookingCode(
-      req.user,
+      actor,
       bookingCode,
     );
   }
@@ -106,7 +108,10 @@ export class PaymentController {
     @Query() query: VnpayQueryParams,
     @Res() res: Response,
   ): Promise<void> {
-    this.redirectToResult(res, await this.paymentService.handleVnpayReturn(query));
+    this.redirectToResult(
+      res,
+      await this.paymentService.handleVnpayReturn(query),
+    );
   }
 
   @Get('momo/return')
@@ -128,7 +133,10 @@ export class PaymentController {
   ): Promise<void> {
     this.redirectToResult(
       res,
-      await this.paymentService.handlePaypalReturn(orderCode ?? '', paypalToken),
+      await this.paymentService.handlePaypalReturn(
+        orderCode ?? '',
+        paypalToken,
+      ),
     );
   }
 
@@ -140,7 +148,10 @@ export class PaymentController {
   ): Promise<void> {
     this.redirectToResult(
       res,
-      await this.paymentService.handlePaypalCancel(orderCode ?? '', paypalToken),
+      await this.paymentService.handlePaypalCancel(
+        orderCode ?? '',
+        paypalToken,
+      ),
     );
   }
 
@@ -158,7 +169,7 @@ export class PaymentController {
     return raw.split(',')[0].trim();
   }
 
-  private extractClientIpv4(req: IAuthenticatedRequest): string {
+  private extractClientIpv4(req: Request): string {
     const forwarded = req.headers['x-forwarded-for'];
     const rawIp =
       (Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0]) ||

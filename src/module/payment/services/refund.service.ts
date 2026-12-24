@@ -3,6 +3,11 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import {
+  canEarnPoints,
+  getBookingContact,
+  getSeatLockOwner,
+} from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
 import { EBookingStatus } from '../../booking/enums/booking.enum';
 import { MailService } from '../../mails/mail.service';
@@ -46,7 +51,9 @@ export class RefundService {
   ) {}
 
   @OnEvent('showtime.cancelled')
-  async handleShowtimeCancelled(payload: { showtimeId: number }): Promise<void> {
+  async handleShowtimeCancelled(payload: {
+    showtimeId: number;
+  }): Promise<void> {
     await this.refundCancelledShowtimes(payload.showtimeId);
   }
 
@@ -170,7 +177,7 @@ export class RefundService {
     // Bước 3: Trả ghế, điểm đã dùng, lượt mã giảm giá, kho bắp nước và thu lại điểm thưởng
     const seatIds = await restoreBookingResources(manager, booking);
     const earnedPoints = Math.floor(booking.totalAmount * LOYALTY_EARN_RATE);
-    if (wasPaid && booking.userId && earnedPoints > 0) {
+    if (wasPaid && canEarnPoints(booking) && earnedPoints > 0) {
       await manager
         .createQueryBuilder()
         .update(User)
@@ -188,7 +195,7 @@ export class RefundService {
     booking,
     seatIds,
   }: IClosedBooking): Promise<void> {
-    const holderId = booking.staffId ?? booking.userId;
+    const holderId = getSeatLockOwner(booking);
     if (seatIds.length > 0 && holderId) {
       await this.redisService.releaseSeatsByOwner(
         booking.showtimeId,
@@ -255,13 +262,14 @@ export class RefundService {
           'showtime.room.cinema',
         ],
       });
-      if (!booking?.user?.email) {
+      const contact = booking && getBookingContact(booking);
+      if (!booking || !contact) {
         return;
       }
       const hasMoney = booking.totalAmount > 0;
       await this.mailService.sendNoticeEmail({
-        toEmail: booking.user.email,
-        customerName: booking.user.fullName,
+        toEmail: contact.email,
+        customerName: contact.name,
         subject: `Suất chiếu bị hủy - đơn ${booking.bookingCode}`,
         paragraphs: [
           'Rất tiếc, suất chiếu bạn đã mua vé đã bị hủy. Vé trong đơn không còn hiệu lực.',
