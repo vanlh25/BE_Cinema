@@ -220,7 +220,7 @@ export class TicketService {
   ): Promise<ApiResponse<Ticket>> {
     const normalizedQrCode = qrCode.trim();
 
-    if (normalizedQrCode.toUpperCase().startsWith('BK-')) {
+    if (normalizedQrCode.toUpperCase().startsWith('BK')) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'BOOKING_CODE_SCANNED',
@@ -495,7 +495,7 @@ export class TicketService {
   async lookupByCode(code: string): Promise<ApiResponse<ITicketLookupResponse>> {
     const normalizedCode = code.trim();
 
-    if (normalizedCode.toUpperCase().startsWith('BK-')) {
+    if (normalizedCode.toUpperCase().startsWith('BK')) {
       const booking = await this.bookingRepository.findOne({
         where: { bookingCode: normalizedCode },
       });

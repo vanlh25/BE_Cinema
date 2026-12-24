@@ -36,7 +36,7 @@ describe('DatabaseSeedService', () => {
 
   it('tạo mới tài khoản Admin với mật khẩu hash bcrypt khi chưa tồn tại', async () => {
     mockConfigService.get.mockImplementation((key: string) => {
-      if (key === ENV_VARS.ADMIN_MAIL) return 'Admin@Example.com';
+      if (key === ENV_VARS.ADMIN_MAIL) return 'Admin@Gmail.com';
       if (key === ENV_VARS.ADMIN_PASSWORD) return 'secret_pass';
       return undefined;
     });
@@ -48,7 +48,7 @@ describe('DatabaseSeedService', () => {
 
     expect(isCreated).toBe(true);
     expect(mockUserRepository.findOne).toHaveBeenCalledWith({
-      where: { email: 'admin@example.com' },
+      where: { email: 'admin@gmail.com' },
     });
     expect(mockUserRepository.save).toHaveBeenCalledTimes(1);
 
@@ -66,11 +66,11 @@ describe('DatabaseSeedService', () => {
 
   it('bỏ qua nếu email Admin đã tồn tại (idempotent)', async () => {
     mockConfigService.get.mockImplementation((key: string) => {
-      if (key === ENV_VARS.ADMIN_MAIL) return 'admin@example.com';
+      if (key === ENV_VARS.ADMIN_MAIL) return 'admin@gmail.com';
       if (key === ENV_VARS.ADMIN_PASSWORD) return 'secret_pass';
       return undefined;
     });
-    mockUserRepository.findOne.mockResolvedValue({ id: 1, email: 'admin@example.com' });
+    mockUserRepository.findOne.mockResolvedValue({ id: 1, email: 'admin@gmail.com' });
 
     const isCreated = await service.seedDefaultAdmin();
 
