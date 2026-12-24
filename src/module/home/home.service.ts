@@ -5,11 +5,12 @@ import {
   In,
   LessThanOrEqual,
   MoreThanOrEqual,
+  Not,
   Repository,
 } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { Cinema } from '../cinema/entities/cinema.entity';
-import { ECinemaStatus } from '../cinema/enums/cinema.enum';
+import { ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { Promotion } from '../promotion/entities/promotion.entity';
@@ -46,6 +47,7 @@ export interface IHomeShowtimeItem {
   id: number;
   publicStartTime: Date;
   format: string;
+  isEarlyScreening: boolean;
   status: EShowtimeStatus;
   movie: { id: number; title: string } | null;
   room: {
@@ -162,6 +164,12 @@ export class HomeService {
         where: {
           publicStartTime: Between(now, todayEnd),
           status: EShowtimeStatus.SCHEDULED,
+          // Không mời khách đặt suất của rạp, phòng đang ngưng hoặc phim đã ngừng
+          room: {
+            status: ERoomStatus.ACTIVE,
+            cinema: { status: ECinemaStatus.ACTIVE },
+          },
+          movie: { status: Not(EMovieStatus.STOPPED) },
         },
         relations: ['movie', 'room', 'room.cinema'],
         order: { publicStartTime: 'ASC' },
@@ -199,6 +207,7 @@ export class HomeService {
       id: showtime.id,
       publicStartTime: showtime.publicStartTime,
       format: showtime.format,
+      isEarlyScreening: showtime.isEarlyScreening,
       status: showtime.status,
       movie: showtime.movie
         ? { id: showtime.movie.id, title: showtime.movie.title }

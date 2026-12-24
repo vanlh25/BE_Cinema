@@ -2,20 +2,27 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { addMinutes } from 'date-fns';
-import { DataSource, Repository, QueryFailedError } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  Repository,
+  QueryFailedError,
+} from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { Booking } from '../booking/entities/booking.entity';
 import { ESeatHoldStatus } from '../booking/enums/booking.enum';
+import { Cinema } from '../cinema/entities/cinema.entity';
 import { Room } from '../cinema/entities/room.entity';
 import {
+  ECinemaStatus,
   ERoomStatus,
   ERoomType,
   ESeatStatus,
 } from '../cinema/enums/cinema.enum';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
-import { EMovieFormat } from '../movie/enums/movie.enum';
+import { EMovieFormat, EMovieStatus } from '../movie/enums/movie.enum';
 import { recordScheduleChange } from '../payment/utils/record-schedule-change';
 import { RedisService } from '../redis/redis.service';
 import { TicketPrice } from '../ticket/entities/ticket-price.entity';
@@ -31,6 +38,7 @@ import {
 import { Showtime } from './entities/showtime.entity';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
 import { ShowtimeImpactService } from './showtime-impact.service';
+import { toDateOnly, vietnamToday } from './utils/vietnam-day';
 
 export interface IBulkCreateShowtimeResponse {
   successCount: number;
@@ -60,6 +68,7 @@ export interface IShowtimeDetailResponse {
   postMovieBufferMinutes: number;
   format: EMovieFormat;
   status: EShowtimeStatus;
+  isEarlyScreening: boolean;
   createdAt: Date;
   updatedAt: Date;
   movie: Movie;
@@ -81,7 +90,7 @@ export interface IShowtimeDetailResponse {
   rows: number;
   columns: number;
   seats: IShowtimeSeatView[];
-  pricePerSeat: number;
+  pricePerSeat: number | null;
 }
 
 interface IRoomOccupiedSlot {
@@ -91,7 +100,6 @@ interface IRoomOccupiedSlot {
 
 const DEFAULT_PRE_SHOW_MINUTES = 10;
 const DEFAULT_POST_BUFFER_MINUTES = 15;
-const DEFAULT_FALLBACK_TICKET_PRICE = 75000;
 const MAX_BULK_CREATE_DAYS = 31;
 const DEFAULT_SCHEDULE_WINDOW_DAYS = 14;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
@@ -166,7 +174,10 @@ export class ShowtimeService {
   async create(dto: CreateShowtimeDto): Promise<ApiResponse<Showtime>> {
     const [movie, room] = await Promise.all([
       this.movieRepository.findOne({ where: { id: dto.movieId } }),
-      this.roomRepository.findOne({ where: { id: dto.roomId } }),
+      this.roomRepository.findOne({
+        where: { id: dto.roomId },
+        relations: ['cinema'],
+      }),
     ]);
 
     if (!movie) {
@@ -190,12 +201,19 @@ export class ShowtimeService {
         'Phòng chiếu không ở trạng thái hoạt động',
       );
     }
+    this.assertCinemaActive(room.cinema);
+    this.assertFormatFitsRoom(dto.format, room.roomType);
+    this.assertMovieCanReopen(movie, dto.isConfirmed);
 
     const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
     const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
-    this.assertStartTimeAllowed(movie, publicStart);
+    const isEarlyScreening = this.assertStartTimeAllowed(
+      movie,
+      publicStart,
+      dto.isEarlyScreening,
+    );
     this.assertWithinScreeningEndDate(movie, publicStart);
 
     const { movieStartTime, movieEndTime, roomReleaseTime } =
@@ -230,10 +248,15 @@ export class ShowtimeService {
       status: dto.status ?? EShowtimeStatus.SCHEDULED,
       preShowMinutes: preShow,
       postMovieBufferMinutes: postBuffer,
+      isEarlyScreening,
     });
 
     const saved = await this.rejectOverlap(() =>
-      this.showtimeRepository.save(showtime),
+      this.dataSource.transaction(async (manager) => {
+        const created = await manager.save(Showtime, showtime);
+        await this.reopenMovie(manager, movie);
+        return created;
+      }),
     );
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Tạo suất chiếu thành công', saved);
@@ -282,9 +305,12 @@ export class ShowtimeService {
       );
     }
 
+    this.assertMovieCanReopen(movie, dto.isConfirmed);
+
     // Bước 2: Lọc danh sách phòng hoạt động hỗ trợ đúng định dạng phim
     const rooms = await this.roomRepository.find({
       where: { cinemaId: dto.cinemaId, status: ERoomStatus.ACTIVE },
+      relations: ['cinema'],
     });
     if (rooms.length === 0) {
       throw new CustomException(
@@ -294,10 +320,10 @@ export class ShowtimeService {
       );
     }
 
+    this.assertCinemaActive(rooms[0].cinema);
+
     const validRooms = rooms.filter((room) =>
-      dto.format === EMovieFormat.IMAX
-        ? room.roomType === ERoomType.IMAX
-        : room.roomType !== ERoomType.IMAX,
+      this.isFormatFit(dto.format, room.roomType),
     );
     if (validRooms.length === 0) {
       throw new CustomException(
@@ -387,10 +413,11 @@ export class ShowtimeService {
           continue;
         }
 
-        if (releaseLimit && publicStart < releaseLimit) {
+        const isEarlyScreening = !!releaseLimit && publicStart < releaseLimit;
+        if (isEarlyScreening && !dto.isEarlyScreening) {
           failedSlots.push({
             date: `${dayStr} ${timeSlot}`,
-            reason: 'Trước ngày khởi chiếu của phim',
+            reason: 'Trước ngày khởi chiếu, cần chọn "Chiếu sớm"',
           });
           continue;
         }
@@ -439,6 +466,7 @@ export class ShowtimeService {
               status: dto.status ?? EShowtimeStatus.SCHEDULED,
               preShowMinutes: preShow,
               postMovieBufferMinutes: postBuffer,
+              isEarlyScreening,
             }),
           );
         } else {
@@ -454,9 +482,13 @@ export class ShowtimeService {
     const createdShowtimes =
       toCreate.length > 0
         ? await this.rejectOverlap(() =>
-            this.dataSource.transaction(async (manager) =>
-              manager.save(Showtime, toCreate, { chunk: 100 }),
-            ),
+            this.dataSource.transaction(async (manager) => {
+              const created = await manager.save(Showtime, toCreate, {
+                chunk: 100,
+              });
+              await this.reopenMovie(manager, movie);
+              return created;
+            }),
           )
         : [];
 
@@ -594,9 +626,8 @@ export class ShowtimeService {
         dayType,
       },
     });
-    const pricePerSeat = ticketPriceObj
-      ? ticketPriceObj.price
-      : DEFAULT_FALLBACK_TICKET_PRICE;
+    // Chưa cài giá thì trả null để giao diện báo rõ, không bịa một mức giá rồi lỗi lúc đặt
+    const pricePerSeat = ticketPriceObj?.price ?? null;
 
     return new ApiResponse(true, 'Lấy thông tin suất chiếu thành công', {
       id: showtime.id,
@@ -610,6 +641,7 @@ export class ShowtimeService {
       postMovieBufferMinutes: showtime.postMovieBufferMinutes,
       format: showtime.format,
       status: showtime.status,
+      isEarlyScreening: showtime.isEarlyScreening,
       createdAt: showtime.createdAt,
       updatedAt: showtime.updatedAt,
       movie: showtime.movie,
@@ -641,7 +673,7 @@ export class ShowtimeService {
   ): Promise<ApiResponse<Showtime>> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id },
-      relations: ['movie'],
+      relations: ['movie', 'room'],
     });
     if (!showtime) {
       throw new CustomException(
@@ -662,6 +694,10 @@ export class ShowtimeService {
       newPublicStart.getTime() !== oldPublicStart.getTime();
     this.assertCanChange(showtime, dto.status, isTimeChanged, newPublicStart);
 
+    if (dto.format !== undefined && dto.format !== showtime.format) {
+      this.assertFormatFitsRoom(dto.format, showtime.room.roomType);
+    }
+
     const newPreShow = dto.preShowMinutes ?? showtime.preShowMinutes;
     const newPostBuffer =
       dto.postMovieBufferMinutes ?? showtime.postMovieBufferMinutes;
@@ -669,7 +705,11 @@ export class ShowtimeService {
     if (showtime.movie) {
       // Chỉ kiểm tra khi đổi giờ, để vẫn cập nhật được trạng thái của suất đã chiếu xong
       if (isTimeChanged) {
-        this.assertStartTimeAllowed(showtime.movie, newPublicStart);
+        showtime.isEarlyScreening = this.assertStartTimeAllowed(
+          showtime.movie,
+          newPublicStart,
+          dto.isEarlyScreening,
+        );
       }
       this.assertWithinScreeningEndDate(showtime.movie, newPublicStart);
     }
@@ -779,8 +819,19 @@ export class ShowtimeService {
 
     const showtimes = await this.showtimeRepository
       .createQueryBuilder('showtime')
-      .leftJoinAndSelect('showtime.room', 'room')
-      .leftJoinAndSelect('room.cinema', 'cinema')
+      // Ẩn suất của rạp hoặc phòng đang ngưng và của phim đã ngừng chiếu
+      .innerJoin('showtime.movie', 'movie', 'movie.status != :stopped', {
+        stopped: EMovieStatus.STOPPED,
+      })
+      .innerJoinAndSelect('showtime.room', 'room', 'room.status = :roomActive', {
+        roomActive: ERoomStatus.ACTIVE,
+      })
+      .innerJoinAndSelect(
+        'room.cinema',
+        'cinema',
+        'cinema.status = :cinemaActive',
+        { cinemaActive: ECinemaStatus.ACTIVE },
+      )
       .where('showtime.movieId = :movieId', { movieId })
       .andWhere('showtime.status IN (:...statuses)', {
         statuses: [EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE],
@@ -836,9 +887,20 @@ export class ShowtimeService {
       .orderBy('showtime.publicStartTime', 'ASC');
 
     if (!query?.includePast) {
-      qb.andWhere('showtime.status IN (:...statuses)', {
-        statuses: [EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE],
-      });
+      // Khách chỉ thấy suất thật sự đặt được
+      qb.innerJoin('room.cinema', 'cinema')
+        .andWhere('showtime.status IN (:...statuses)', {
+          statuses: [EShowtimeStatus.SCHEDULED, EShowtimeStatus.ACTIVE],
+        })
+        .andWhere('room.status = :roomActive', {
+          roomActive: ERoomStatus.ACTIVE,
+        })
+        .andWhere('cinema.status = :cinemaActive', {
+          cinemaActive: ECinemaStatus.ACTIVE,
+        })
+        .andWhere('movie.status != :stopped', {
+          stopped: EMovieStatus.STOPPED,
+        });
     }
 
     const showtimes = await qb.getMany();
@@ -852,11 +914,16 @@ export class ShowtimeService {
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
   /**
-   * Chặn xếp lịch vào thời điểm đã qua hoặc trước ngày khởi chiếu của phim.
+   * Chặn xếp lịch vào thời điểm đã qua, hoặc trước ngày khởi chiếu mà không chọn "Chiếu sớm".
    *
+   * @returns true nếu đây là suất chiếu sớm
    * @throws CustomException (400) Khi giờ chiếu không hợp lệ
    */
-  private assertStartTimeAllowed(movie: Movie, publicStart: Date): void {
+  private assertStartTimeAllowed(
+    movie: Movie,
+    publicStart: Date,
+    isEarlyAllowed: boolean | undefined,
+  ): boolean {
     if (publicStart.getTime() <= Date.now()) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
@@ -865,16 +932,79 @@ export class ShowtimeService {
       );
     }
 
-    if (
-      movie.releaseDate &&
-      publicStart < this.parseDateStartVN(movie.releaseDate)
-    ) {
+    const isEarly =
+      !!movie.releaseDate &&
+      publicStart < this.parseDateStartVN(movie.releaseDate);
+    if (isEarly && !isEarlyAllowed) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
-        'MOVIE_NOT_RELEASED',
-        `Phim "${movie.title}" khởi chiếu từ ngày ${this.extractDateOnlyString(movie.releaseDate)}`,
+        'EARLY_SCREENING_REQUIRED',
+        `Phim "${movie.title}" khởi chiếu từ ngày ${this.extractDateOnlyString(movie.releaseDate)}. Hãy chọn "Chiếu sớm" nếu muốn chiếu trước ngày này`,
       );
     }
+    return isEarly;
+  }
+
+  private assertCinemaActive(cinema: Cinema | undefined): void {
+    if (cinema && cinema.status !== ECinemaStatus.ACTIVE) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'CINEMA_NOT_ACTIVE',
+        'Rạp đang tạm ngưng nên không thể xếp suất chiếu',
+      );
+    }
+  }
+
+  /** Phòng IMAX chỉ chiếu định dạng IMAX, các phòng khác chiếu 2D hoặc 3D. */
+  private isFormatFit(format: EMovieFormat, roomType: ERoomType): boolean {
+    return (format === EMovieFormat.IMAX) === (roomType === ERoomType.IMAX);
+  }
+
+  private assertFormatFitsRoom(
+    format: EMovieFormat,
+    roomType: ERoomType,
+  ): void {
+    if (!this.isFormatFit(format, roomType)) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'FORMAT_ROOM_MISMATCH',
+        roomType === ERoomType.IMAX
+          ? 'Phòng IMAX chỉ chiếu được định dạng IMAX'
+          : 'Định dạng IMAX chỉ chiếu được ở phòng IMAX',
+      );
+    }
+  }
+
+  /** Phim đã ngừng chỉ được xếp suất khi quản lý đồng ý mở lại phim. */
+  private assertMovieCanReopen(
+    movie: Movie,
+    isConfirmed: boolean | undefined,
+  ): void {
+    if (movie.status === EMovieStatus.STOPPED && !isConfirmed) {
+      this.impactService.requireConfirmation(
+        `Phim "${movie.title}" đang ở trạng thái đã ngừng chiếu. Nếu tiếp tục, phim sẽ được mở lại.`,
+      );
+    }
+  }
+
+  private async reopenMovie(
+    manager: EntityManager,
+    movie: Movie,
+  ): Promise<void> {
+    if (movie.status !== EMovieStatus.STOPPED) {
+      return;
+    }
+    const isReleased =
+      !movie.releaseDate || toDateOnly(movie.releaseDate) <= vietnamToday();
+    await manager.update(
+      Movie,
+      { id: movie.id },
+      {
+        status: isReleased
+          ? EMovieStatus.NOW_SHOWING
+          : EMovieStatus.COMING_SOON,
+      },
+    );
   }
 
   /**

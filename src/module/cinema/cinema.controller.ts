@@ -46,7 +46,7 @@ export class CinemaController {
 
   @Put('rooms/:roomId')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async updateRoom(
     @Param('roomId', ParseIntPipe) roomId: number,
@@ -100,7 +100,7 @@ export class CinemaController {
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   async createCinema(
     @Body() dto: CreateCinemaDto,
@@ -118,7 +118,7 @@ export class CinemaController {
 
   @Post(':cinemaId/rooms')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   async createRoom(
     @Param('cinemaId', ParseIntPipe) cinemaId: number,
@@ -145,7 +145,7 @@ export class CinemaController {
 
   @Put(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async updateCinema(
     @Param('id', ParseIntPipe) id: number,

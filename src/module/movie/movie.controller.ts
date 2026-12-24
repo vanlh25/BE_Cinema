@@ -64,7 +64,7 @@ export class MovieController {
 
   @Post('create-movie')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @UseInterceptors(FileInterceptor('poster', posterUploadOptions))
   @HttpCode(HttpStatus.CREATED)
   async createMovie(
@@ -76,7 +76,7 @@ export class MovieController {
 
   @Put('update-movie/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @UseInterceptors(FileInterceptor('poster', posterUploadOptions))
   @HttpCode(HttpStatus.OK)
   async updateMovie(

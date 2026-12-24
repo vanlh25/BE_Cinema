@@ -93,6 +93,16 @@ export class CreateShowtimeDto {
   @IsOptional()
   @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
+
+  // Quản lý xác nhận cố ý xếp suất trước ngày khởi chiếu
+  @IsOptional()
+  @IsBoolean()
+  isEarlyScreening?: boolean;
+
+  // Quản lý đồng ý mở lại phim đã ngừng chiếu
+  @IsOptional()
+  @IsBoolean()
+  isConfirmed?: boolean;
 }
 
 export class UpdateShowtimeDto {
@@ -124,6 +134,11 @@ export class UpdateShowtimeDto {
   @IsOptional()
   @IsBoolean()
   isConfirmed?: boolean;
+
+  // Quản lý xác nhận cố ý xếp suất trước ngày khởi chiếu
+  @IsOptional()
+  @IsBoolean()
+  isEarlyScreening?: boolean;
 }
 
 export class BulkCreateShowtimeDto {
@@ -182,4 +197,14 @@ export class BulkCreateShowtimeDto {
   @IsOptional()
   @IsEnum(EShowtimeStatus)
   status?: EShowtimeStatus;
+
+  // Quản lý xác nhận cố ý xếp suất trước ngày khởi chiếu
+  @IsOptional()
+  @IsBoolean()
+  isEarlyScreening?: boolean;
+
+  // Quản lý đồng ý mở lại phim đã ngừng chiếu
+  @IsOptional()
+  @IsBoolean()
+  isConfirmed?: boolean;
 }

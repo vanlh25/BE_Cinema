@@ -9,6 +9,7 @@ import { EMovieStatus } from '../movie/enums/movie.enum';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from './entities/showtime.entity';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+import { vietnamToday } from './utils/vietnam-day';
 
 const SYNC_LOCK_KEY = 'cron:sync-showtime-statuses';
 const EXPIRE_SCREENING_LOCK_KEY = 'cron:cancel-expired-screenings';
@@ -98,10 +99,15 @@ export class ShowtimeSchedulerService {
       }
 
       // Bước 3: COMING_SOON -> NOW_SHOWING bằng 1 truy vấn batch duy nhất (không N+1)
-      const comingSoonMovies = await this.movieRepository.find({
-        where: { status: EMovieStatus.COMING_SOON },
-        select: ['id'],
-      });
+      // Chỉ tính phim đã tới ngày khởi chiếu, nếu không suất chiếu sớm sẽ biến phim thành đang chiếu
+      const comingSoonMovies = await this.movieRepository
+        .createQueryBuilder('movie')
+        .select(['movie.id'])
+        .where('movie.status = :comingSoon', {
+          comingSoon: EMovieStatus.COMING_SOON,
+        })
+        .andWhere('movie.releaseDate <= :today', { today: vietnamToday() })
+        .getMany();
 
       if (comingSoonMovies.length > 0) {
         const comingSoonIds = comingSoonMovies.map((m) => m.id);
@@ -112,7 +118,11 @@ export class ShowtimeSchedulerService {
             movieIds: comingSoonIds,
           })
           .andWhere('showtime.status IN (:...statuses)', {
-            statuses: [EShowtimeStatus.ACTIVE, EShowtimeStatus.COMPLETED],
+            statuses: [
+              EShowtimeStatus.SCHEDULED,
+              EShowtimeStatus.ACTIVE,
+              EShowtimeStatus.COMPLETED,
+            ],
           })
           .getRawMany<IRawMovieIdRow>();
 
@@ -143,7 +153,7 @@ export class ShowtimeSchedulerService {
    * Chạy lúc 00:05 mỗi ngày (có Redis distributed lock) hủy suất chiếu quá ngày screeningEndDate
    * và đóng các phim NOW_SHOWING không còn suất chiếu nào bằng 1 query aggregate batch (không N+1).
    */
-  @Cron('5 0 * * *')
+  @Cron('5 0 * * *', { timeZone: VIETNAM_TIMEZONE })
   async cancelExpiredScreenings(): Promise<void> {
     const lockToken = randomUUID();
     const hasLock = await this.redisService.acquireLock(
@@ -155,12 +165,7 @@ export class ShowtimeSchedulerService {
       return;
     }
 
-    const todayStr = new Intl.DateTimeFormat('en-CA', {
-      timeZone: VIETNAM_TIMEZONE,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
+    const todayStr = vietnamToday();
     let didMutateHomeData = false;
 
     try {

@@ -1,6 +1,6 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DataSource } from 'typeorm';
-import { UpdateShowtimeDto } from './dto/showtime.dto';
+import { CreateShowtimeDto, UpdateShowtimeDto } from './dto/showtime.dto';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
 import { ShowtimeImpactService } from './showtime-impact.service';
 import { ShowtimeService } from './showtime.service';
@@ -86,5 +86,61 @@ describe('ShowtimeService.update', () => {
     showtime.publicStartTime = inHours(-1);
     showtime.status = EShowtimeStatus.ACTIVE;
     await expect(update({ publicStartTime: inHours(5).toISOString(), isConfirmed: true })).rejects.toMatchObject(code('SHOWTIME_ALREADY_STARTED'));
+  });
+
+  describe('create', () => {
+    let movie: Record<string, unknown>;
+    let room: Record<string, unknown>;
+    const update = jest.fn();
+    const createService = new ShowtimeService(
+      ...([
+        { ...repository, create: (data: unknown) => data },
+        { findOne: () => Promise.resolve(movie) },
+        { findOne: () => Promise.resolve(room) },
+        {}, {}, {},
+        { transaction: (run: (m: unknown) => unknown) => run({ save, update }) },
+        { del: jest.fn() }, emitter,
+        new ShowtimeImpactService(dataSource, emitter),
+      ] as unknown as ConstructorParameters<typeof ShowtimeService>),
+    );
+    const day = (offset: number) => inHours(offset * 24).toISOString().slice(0, 10);
+    const create = (extra: object = {}) =>
+      createService.create({
+        movieId: 1, roomId: 2, publicStartTime: inHours(48).toISOString(), format: 'FORMAT_2D', ...extra,
+      } as CreateShowtimeDto);
+
+    beforeEach(() => {
+      update.mockClear();
+      movie = { id: 1, title: 'Phim', durationMinutes: 100, status: 'NOW_SHOWING', releaseDate: day(-10), screeningEndDate: null };
+      room = { id: 2, roomType: 'STANDARD', status: 'ACTIVE', cinema: { status: 'ACTIVE' } };
+    });
+
+    it('needs an explicit early-screening choice before the release date', async () => {
+      movie.releaseDate = day(10);
+      await expect(create()).rejects.toMatchObject(code('EARLY_SCREENING_REQUIRED'));
+      await expect(create({ isEarlyScreening: true })).resolves.toMatchObject({ data: { isEarlyScreening: true } });
+    });
+
+    it('does not label a normal showtime as early even when the box is ticked', async () => {
+      await expect(create({ isEarlyScreening: true })).resolves.toMatchObject({ data: { isEarlyScreening: false } });
+    });
+
+    it('rejects a format the room cannot play and a suspended cinema', async () => {
+      await expect(create({ format: 'IMAX' })).rejects.toMatchObject(code('FORMAT_ROOM_MISMATCH'));
+      room.roomType = 'IMAX';
+      await expect(create()).rejects.toMatchObject(code('FORMAT_ROOM_MISMATCH'));
+      room.cinema = { status: 'MAINTENANCE' };
+      await expect(create({ format: 'IMAX' })).rejects.toMatchObject(code('CINEMA_NOT_ACTIVE'));
+    });
+
+    it.each([[-10, 'NOW_SHOWING'], [10, 'COMING_SOON']])(
+      'reopens a stopped movie after confirmation (release %i days away)',
+      async (offset, status) => {
+        movie = { ...movie, status: 'STOPPED', releaseDate: day(offset) };
+        await expect(create({ isEarlyScreening: true })).rejects.toMatchObject(code('CONFIRMATION_REQUIRED'));
+        await create({ isEarlyScreening: true, isConfirmed: true });
+        expect(update).toHaveBeenCalledWith(expect.anything(), { id: 1 }, { status });
+      },
+    );
   });
 });

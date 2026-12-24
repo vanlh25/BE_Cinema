@@ -13,6 +13,10 @@ import {
   ShowtimeImpactService,
 } from '../showtime/showtime-impact.service';
 import {
+  startOfVietnamDay,
+  toDateOnly,
+} from '../showtime/utils/vietnam-day';
+import {
   CreateMovieRequestDto,
   GetMoviesQueryDto,
   UpdateMovieRequestDto,
@@ -70,6 +74,7 @@ export class MovieService {
     request: CreateMovieRequestDto,
     poster?: Express.Multer.File,
   ): Promise<ApiResponse<Movie>> {
+    this.assertDateOrder(request.releaseDate, request.screeningEndDate);
     const posterUrl = await this.resolvePosterUrl(request, poster);
 
     const newMovie = this.movieRepository.create({
@@ -107,6 +112,13 @@ export class MovieService {
       );
     }
 
+    this.assertDateOrder(
+      request.releaseDate ?? movie.releaseDate,
+      request.screeningEndDate === undefined
+        ? movie.screeningEndDate
+        : request.screeningEndDate,
+    );
+
     // Hỏi lại quản lý trước khi tải ảnh lên, tránh tải thừa khi chưa được xác nhận
     const affected = await this.findShowtimesToCancel(movie, request);
     this.impactService.assertCancelConfirmed(affected, request.isConfirmed);
@@ -117,6 +129,9 @@ export class MovieService {
       movie.posterUrl,
     );
 
+    const isDurationChanged =
+      request.duration !== undefined &&
+      request.duration !== movie.durationMinutes;
     if (request.name !== undefined) movie.title = request.name.trim();
     if (request.description !== undefined) movie.description = request.description;
     if (request.status !== undefined) movie.status = request.status;
@@ -138,6 +153,20 @@ export class MovieService {
     const updatedMovie = await this.dataSource.transaction(async (manager) => {
       const saved = await manager.save(Movie, movie);
       await this.impactService.cancelInTransaction(manager, affected);
+      if (isDurationChanged) {
+        await this.impactService.applyDuration(
+          manager,
+          movie.id,
+          movie.durationMinutes,
+        );
+      }
+      if (request.releaseDate) {
+        await this.impactService.refreshEarlyFlags(
+          manager,
+          movie.id,
+          startOfVietnamDay(request.releaseDate),
+        );
+      }
       return saved;
     });
     this.impactService.announceCancelled(affected);
@@ -255,6 +284,23 @@ export class MovieService {
       formattedMovies,
       { page, pageSize, totalItems, totalPages },
     );
+  }
+
+  private assertDateOrder(
+    releaseDate: Date | string | null | undefined,
+    screeningEndDate: Date | string | null | undefined,
+  ): void {
+    if (
+      releaseDate &&
+      screeningEndDate &&
+      toDateOnly(screeningEndDate) < toDateOnly(releaseDate)
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_SCREENING_DATES',
+        'Ngày kết thúc chiếu không được trước ngày khởi chiếu',
+      );
+    }
   }
 
   /** Suất phải hủy khi ngừng chiếu phim hoặc rút ngắn ngày chiếu, kể cả suất chưa ai đặt. */

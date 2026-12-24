@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager, In, QueryFailedError } from 'typeorm';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import {
   EBookingStatus,
@@ -9,6 +9,9 @@ import {
 } from '../booking/enums/booking.enum';
 import { Showtime } from './entities/showtime.entity';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+
+// Mã lỗi PostgreSQL khi vi phạm ràng buộc chống trùng phòng
+const PG_EXCLUSION_VIOLATION = '23P01';
 
 export interface IImpactScope {
   cinemaId?: number;
@@ -167,6 +170,52 @@ export class ShowtimeImpactService {
         status: EShowtimeStatus.SCHEDULED,
       },
       { status: EShowtimeStatus.CANCELLED },
+    );
+  }
+
+  /**
+   * Tính lại giờ kết thúc các suất sắp tới khi phim đổi thời lượng. Giờ bắt đầu không đổi nên không ảnh hưởng khách.
+   *
+   * @throws CustomException (409) Khi phim dài hơn làm suất đè lên suất kế tiếp trong phòng
+   */
+  async applyDuration(
+    manager: EntityManager,
+    movieId: number,
+    durationMinutes: number,
+  ): Promise<void> {
+    try {
+      await manager.query(
+        `UPDATE "showtimes" SET
+           "movieEndTime" = "movieStartTime" + $2::int * interval '1 minute',
+           "roomReleaseTime" = "movieStartTime" + ($2::int + "postMovieBufferMinutes") * interval '1 minute'
+         WHERE "movieId" = $1 AND "status" = $3 AND "publicStartTime" > now()`,
+        [movieId, durationMinutes, EShowtimeStatus.SCHEDULED],
+      );
+    } catch (error) {
+      if (
+        error instanceof QueryFailedError &&
+        (error.driverError as { code?: string }).code === PG_EXCLUSION_VIOLATION
+      ) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'DURATION_CONFLICT',
+          'Thời lượng mới làm một số suất sắp tới đè lên suất kế tiếp trong phòng. Hãy dời các suất đó trước',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Ngày khởi chiếu đổi thì nhãn "Chiếu sớm" của các suất sắp tới phải đúng theo ngày mới. */
+  async refreshEarlyFlags(
+    manager: EntityManager,
+    movieId: number,
+    releaseStart: Date,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE "showtimes" SET "isEarlyScreening" = ("publicStartTime" < $2)
+       WHERE "movieId" = $1 AND "status" = $3 AND "isEarlyScreening" <> ("publicStartTime" < $2)`,
+      [movieId, releaseStart, EShowtimeStatus.SCHEDULED],
     );
   }
 
