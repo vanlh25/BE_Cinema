@@ -205,7 +205,7 @@ export class AuthService {
     const newUser = this.userRepository.create({
       email: normalizedEmail,
       password: hashedPassword,
-      fullName: normalizedEmail.split('@')[0],
+      fullName: registerDto.fullName,
       role: EUserRole.CUSTOMER,
       status: EUserStatus.ACTIVE,
       tokenVersion: 0,

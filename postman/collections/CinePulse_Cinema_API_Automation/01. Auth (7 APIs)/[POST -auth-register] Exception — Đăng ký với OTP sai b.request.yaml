@@ -9,6 +9,7 @@ body:
   content: |-
     {
       "email": "newtester.qa2026@gmail.com",
+      "fullName": "Khách thử nghiệm",
       "otp": "000000",
       "password": "Password@123",
       "confirmPassword": "Password@123"
