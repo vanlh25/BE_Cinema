@@ -7,7 +7,7 @@ import {
   UpdateDateColumn,
   Index,
 } from 'typeorm';
-import { EMovieStatus } from '../enums/movie.enum';
+import { EAgeRating, EMovieStatus } from '../enums/movie.enum';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Promotion } from '../../promotion/entities/promotion.entity';
 
@@ -22,6 +22,10 @@ export class Movie {
   @Index()
   @Column()
   genre: string;
+
+  // Dùng để lọc; genre ở trên chỉ là chuỗi ghép để hiển thị
+  @Column({ type: 'text', array: true, default: '{}' })
+  genres: string[];
 
   @Column()
   durationMinutes: number;
@@ -51,6 +55,10 @@ export class Movie {
   @Column({ nullable: true })
   language: string;
 
+  @Column({ type: 'enum', enum: EAgeRating, default: EAgeRating.P })
+  ageRating: EAgeRating;
+
+  // Tuổi tối thiểu suy ra từ ageRating, luôn ghi cùng lúc
   @Column({ nullable: true })
   ageLimit: number;
 

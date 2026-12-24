@@ -9,3 +9,12 @@ export enum EMovieFormat {
   FORMAT_3D = 'FORMAT_3D',
   IMAX = 'IMAX',
 }
+
+// Phân loại phim theo độ tuổi áp dụng tại Việt Nam
+export enum EAgeRating {
+  P = 'P',
+  K = 'K',
+  T13 = 'T13',
+  T16 = 'T16',
+  T18 = 'T18',
+}

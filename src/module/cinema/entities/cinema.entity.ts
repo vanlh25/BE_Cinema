@@ -21,6 +21,13 @@ export class Cinema {
   @Column()
   address: string;
 
+  @Index()
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  city: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  imageUrl: string | null;
+
   @Column({ nullable: true })
   phone: string;
 

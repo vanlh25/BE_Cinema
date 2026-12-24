@@ -15,7 +15,10 @@ import { Movie } from '../../movie/entities/movie.entity';
 import { Room } from '../../cinema/entities/room.entity';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
-import { EShowtimeStatus } from '../enums/EShowTimeStatus.enum';
+import {
+  ELanguageVersion,
+  EShowtimeStatus,
+} from '../enums/EShowTimeStatus.enum';
 import { Ticket } from '../../ticket/entities/ticket.entity';
 
 @Entity('showtimes')
@@ -59,6 +62,13 @@ export class Showtime {
   @Index()
   @Column({ type: 'enum', enum: EShowtimeStatus })
   status: EShowtimeStatus;
+
+  @Column({
+    type: 'enum',
+    enum: ELanguageVersion,
+    default: ELanguageVersion.SUBTITLED,
+  })
+  languageVersion: ELanguageVersion;
 
   // Suất bán trước ngày khởi chiếu chính thức của phim
   @Column({ default: false })
