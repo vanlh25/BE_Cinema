@@ -22,6 +22,7 @@ import { CinemaModule } from './module/cinema/cinema.module';
 import { ConcessionModule } from './module/concession/concession.module';
 import { NotificationModule } from './module/notification/notification.module';
 import { PaymentModule } from './module/payment/payment.module';
+import { PricingModule } from './module/pricing/pricing.module';
 import { PromotionModule } from './module/promotion/promotion.module';
 import { ShowtimeModule } from './module/showtime/showtime.module';
 import { TicketModule } from './module/ticket/ticket.module';
@@ -81,6 +82,7 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     ConcessionModule,
     NotificationModule,
     PaymentModule,
+    PricingModule,
     PromotionModule,
     ShowtimeModule,
     TicketModule,
@@ -96,4 +98,4 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     },
   ],
 })
-export class AppModule { }
+export class AppModule {}
