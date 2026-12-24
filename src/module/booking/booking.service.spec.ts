@@ -207,6 +207,15 @@ describe('BookingService', () => {
       });
       expect(redisServiceMock.holdSeatsAtomic).not.toHaveBeenCalled();
       expect(redisServiceMock.releaseLock).toHaveBeenCalled();
+      // Ghế của đơn online chưa trả tiền cũng nằm trong phép đếm
+      expect(seatHoldRepo.find).toHaveBeenCalledWith({
+        where: expect.arrayContaining([
+          expect.objectContaining({
+            status: ESeatHoldStatus.CONFIRMED,
+            booking: { status: 'PENDING', source: 'ONLINE' },
+          }),
+        ]),
+      });
     });
   });
 
@@ -279,6 +288,7 @@ describe('BookingService', () => {
         movieId: 3,
         status: EShowtimeStatus.SCHEDULED,
         publicStartTime: futureStart,
+        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
       });
       seatRepo.find.mockResolvedValue([
         {
@@ -294,10 +304,10 @@ describe('BookingService', () => {
           room: { roomType: ERoomType.STANDARD },
         },
       ]);
-      ticketPriceRepo.find.mockResolvedValue([
-        { roomType: ERoomType.STANDARD, price: 80000 },
-      ]);
-      queryRunnerMock.manager.findOne.mockResolvedValue({ id: customerUser.id });
+      ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
+      queryRunnerMock.manager.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(entity === User ? { id: customerUser.id } : null),
+      );
       // Chỉ cập nhật được 1/2 ghế -> phải rollback toàn bộ transaction
       queryRunnerMock.manager.update.mockResolvedValue({ affected: 1 });
 
@@ -310,6 +320,48 @@ describe('BookingService', () => {
 
       expect(queryRunnerMock.rollbackTransaction).toHaveBeenCalledTimes(1);
       expect(queryRunnerMock.commitTransaction).not.toHaveBeenCalled();
+      // Giá được chốt lên ghế cùng lúc tạo đơn
+      expect(queryRunnerMock.manager.update).toHaveBeenCalledWith(
+        SeatHold,
+        expect.anything(),
+        expect.objectContaining({ price: 80000, ticketPriceId: 6 }),
+      );
+    });
+
+    describe('one pending order per customer', () => {
+      beforeEach(() => {
+        redisServiceMock.getSeatHolders.mockResolvedValue(new Map([[101, 10]]));
+        showtimeRepo.findOne.mockResolvedValue({
+          id: 1,
+          roomId: 2,
+          status: EShowtimeStatus.SCHEDULED,
+          publicStartTime: new Date(Date.now() + 3_600_000),
+          room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
+        });
+        seatRepo.find.mockResolvedValue([{ id: 101, roomId: 2, status: ESeatStatus.EMPTY }]);
+        ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
+        queryRunnerMock.manager.findOne.mockResolvedValue({ id: 10, bookingCode: 'BK-OLD' });
+        seatHoldRepo.find.mockResolvedValue([]);
+      });
+
+      it('blocks a customer who still has an unpaid order', async () => {
+        await expect(
+          service.createBooking(10, { showtimeId: 1, seatIds: [101] }),
+        ).rejects.toMatchObject({ response: { error: { code: 'PENDING_BOOKING_EXISTS' } } });
+        // Khóa dòng khách trước khi kiểm tra để hai yêu cầu song song phải xếp hàng
+        expect(queryRunnerMock.manager.findOne).toHaveBeenNthCalledWith(
+          1,
+          User,
+          expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+        );
+        expect(queryRunnerMock.manager.save).not.toHaveBeenCalled();
+      });
+
+      it('does not limit staff at the counter', async () => {
+        await expect(
+          service.createBooking(null, { showtimeId: 1, seatIds: [101] }, 10),
+        ).resolves.toMatchObject({ success: true });
+      });
     });
   });
 
