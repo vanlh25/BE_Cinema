@@ -155,6 +155,32 @@ export class PaymentController {
     );
   }
 
+  @Get('stripe/return')
+  async handleStripeReturn(
+    @Query('orderCode') orderCode: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.redirectToResult(
+      res,
+      await this.paymentService.handleStripeReturn(orderCode ?? ''),
+    );
+  }
+
+  @Get('stripe/cancel')
+  async handleStripeCancel(
+    @Query('orderCode') orderCode: string,
+    @Query('token') token: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.redirectToResult(
+      res,
+      await this.paymentService.handleStripeCancel(
+        orderCode ?? '',
+        String(token ?? ''),
+      ),
+    );
+  }
+
   /** Trang kết quả tự đọc trạng thái thật nên URL chỉ mang mã đơn. */
   private redirectToResult(res: Response, bookingCode: string): void {
     res.redirect(

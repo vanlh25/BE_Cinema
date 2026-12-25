@@ -33,7 +33,7 @@ export class PaymentTransaction {
   @Column({ type: 'varchar', length: 64, unique: true })
   gatewayOrderCode: string;
 
-  // Mã đơn do cổng tự sinh (PayPal order id)
+  // Mã đơn do cổng tự sinh (PayPal order id, Stripe session id)
   @Index()
   @Column({ type: 'varchar', nullable: true })
   gatewayOrderId: string | null;

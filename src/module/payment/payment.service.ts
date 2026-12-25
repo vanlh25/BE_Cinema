@@ -32,6 +32,7 @@ import { IMoMoIpnPayload, MomoService } from './services/momo.service';
 import { PaymentReconcileService } from './services/payment-reconcile.service';
 import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
+import { StripeService } from './services/stripe.service';
 import { VnpayQueryParams, VnpayService } from './services/vnpay.service';
 
 export interface IPrepareCheckoutResponse {
@@ -124,6 +125,7 @@ export class PaymentService {
     private readonly momoService: MomoService,
     private readonly vnpayService: VnpayService,
     private readonly paypalService: PaypalService,
+    private readonly stripeService: StripeService,
     private readonly redisService: RedisService,
   ) {}
 
@@ -505,6 +507,17 @@ export class PaymentService {
           gatewayOrderId: order.paypalOrderId,
         };
       }
+      case EPaymentMethod.STRIPE: {
+        const session = await this.stripeService.createSession(
+          attempt.gatewayOrderCode,
+          attempt.amount,
+        );
+        return {
+          ...attempt,
+          payUrl: session.payUrl,
+          gatewayOrderId: session.sessionId,
+        };
+      }
       default:
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
@@ -669,6 +682,41 @@ export class PaymentService {
     return this.finishReturn(orderCode, transaction, (attempt) =>
       this.settlementService.markAttemptFailed(attempt.id),
     );
+  }
+
+  /** Khách trả xong ở Stripe: hỏi thẳng Stripe chứ không tin địa chỉ quay về. */
+  async handleStripeReturn(orderCode: string): Promise<string> {
+    const transaction = await this.findAttempt(
+      orderCode,
+      EPaymentMethod.STRIPE,
+    );
+    return this.finishReturn(orderCode, transaction, (attempt) =>
+      this.reconcileService.checkTransaction(attempt),
+    );
+  }
+
+  /** Khách bấm quay lại ở Stripe: đóng trang thanh toán đó, đơn và ghế vẫn còn. */
+  async handleStripeCancel(orderCode: string, token: string): Promise<string> {
+    const transaction = await this.findAttempt(
+      orderCode,
+      EPaymentMethod.STRIPE,
+    );
+    return this.finishReturn(orderCode, transaction, async (attempt) => {
+      if (
+        !attempt.gatewayOrderId ||
+        !this.stripeService.isCancelTokenValid(orderCode, token)
+      ) {
+        this.logger.warn(`Stripe: yêu cầu hủy không hợp lệ ${orderCode}`);
+        return;
+      }
+      await this.reconcileService.applyResult(
+        attempt,
+        await this.stripeService.closeSession(
+          attempt.gatewayOrderId,
+          orderCode,
+        ),
+      );
+    });
   }
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────

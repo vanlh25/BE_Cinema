@@ -22,6 +22,7 @@ import { MomoService } from './services/momo.service';
 import { PaymentReconcileService } from './services/payment-reconcile.service';
 import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
+import { StripeService } from './services/stripe.service';
 import { VnpayService } from './services/vnpay.service';
 
 describe('PaymentService & Signature Verification', () => {
@@ -29,6 +30,7 @@ describe('PaymentService & Signature Verification', () => {
   let momoService: MomoService;
   let vnpayService: VnpayService;
   const paypal = { buildPaymentUrl: jest.fn() };
+  const stripe = { createSession: jest.fn(), closeSession: jest.fn(), isCancelTokenValid: jest.fn() };
   const bookingRepo = { findOne: jest.fn() };
   const transactionRepo = { findOne: jest.fn(), count: jest.fn() };
   const settlement = { confirmDirectPayment: jest.fn(), markAttemptFailed: jest.fn() };
@@ -109,6 +111,7 @@ describe('PaymentService & Signature Verification', () => {
         { provide: MomoService, useValue: momoService },
         { provide: VnpayService, useValue: vnpayService },
         { provide: PaypalService, useValue: paypal },
+        { provide: StripeService, useValue: stripe },
         { provide: RedisService, useValue: redis },
       ],
     }).compile();
@@ -271,6 +274,21 @@ describe('PaymentService & Signature Verification', () => {
       expect(reconcile.checkTransaction).not.toHaveBeenCalled();
       await paymentService.handlePaypalCancel('BK-004-AAA', 'PP-1');
       expect(settlement.markAttemptFailed).toHaveBeenCalledWith(5);
+    });
+
+    it('chỉ đóng trang Stripe khi yêu cầu hủy có mã đúng', async () => {
+      const paid = { state: EGatewayState.PAID, amount: 200000, transactionCode: 'pi_1' };
+      transactionRepo.findOne.mockResolvedValue(attempt);
+      stripe.closeSession.mockResolvedValue(paid);
+      stripe.isCancelTokenValid.mockReturnValueOnce(false);
+      await paymentService.handleStripeCancel('BK-004-AAA', 'FAKE');
+      expect(stripe.closeSession).not.toHaveBeenCalled();
+
+      stripe.isCancelTokenValid.mockReturnValueOnce(true);
+      await paymentService.handleStripeCancel('BK-004-AAA', 'OK');
+      expect(stripe.closeSession).toHaveBeenCalledWith('PP-1', 'BK-004-AAA');
+      // Khách kịp trả trước khi bấm quay lại thì vẫn phải ghi nhận tiền
+      expect(reconcile.applyResult).toHaveBeenCalledWith(expect.objectContaining({ id: 5 }), paid);
     });
   });
 

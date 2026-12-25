@@ -17,6 +17,7 @@ describe('PaymentReconcileService', () => {
   const momo = { queryPayment: jest.fn() };
   const vnpay = { queryPayment: jest.fn() };
   const paypal = { queryPayment: jest.fn(), captureOrder: jest.fn() };
+  const stripe = { queryPayment: jest.fn(), closeSession: jest.fn() };
   const redis = { acquireLock: jest.fn(), releaseLock: jest.fn() };
   let service: PaymentReconcileService;
 
@@ -30,7 +31,7 @@ describe('PaymentReconcileService', () => {
     jest.resetAllMocks();
     redis.acquireLock.mockResolvedValue(true);
     seatHoldRepo.find.mockResolvedValue([]);
-    const deps = [transactionRepo, bookingRepo, seatHoldRepo, settlement, momo, vnpay, paypal, redis];
+    const deps = [transactionRepo, bookingRepo, seatHoldRepo, settlement, momo, vnpay, paypal, stripe, redis];
     service = new PaymentReconcileService(
       ...(deps as unknown as ConstructorParameters<typeof PaymentReconcileService>),
     );
@@ -70,6 +71,34 @@ describe('PaymentReconcileService', () => {
     }
     expect(paypal.captureOrder).not.toHaveBeenCalled();
     expect(settlement.markAttemptFailed).toHaveBeenCalledTimes(3);
+  });
+
+  it('closes a Stripe page once the order can no longer be paid', async () => {
+    stripe.queryPayment.mockResolvedValue(unpaidResult(EGatewayState.PENDING));
+    stripe.closeSession.mockResolvedValue(unpaidResult(EGatewayState.FAILED));
+    const open = { status: EBookingStatus.PENDING, totalAmount: 90000, expiredAt: new Date(Date.now() + 60_000) };
+    bookingRepo.findOne.mockResolvedValueOnce(open);
+    await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
+    expect(stripe.closeSession).not.toHaveBeenCalled();
+    expect(settlement.markAttemptFailed).not.toHaveBeenCalled();
+
+    for (const change of [
+      { status: EBookingStatus.EXPIRED }, { totalAmount: 120000 }, { expiredAt: new Date(Date.now() - 1000) },
+    ]) {
+      bookingRepo.findOne.mockResolvedValueOnce({ ...open, ...change });
+      await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
+    }
+    expect(stripe.closeSession).toHaveBeenCalledTimes(3);
+    expect(stripe.closeSession).toHaveBeenCalledWith('PP-1', 'BK-1-AAA');
+    expect(settlement.markAttemptFailed).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the money when the customer paid just before the Stripe page was closed', async () => {
+    stripe.queryPayment.mockResolvedValue(unpaidResult(EGatewayState.PENDING));
+    stripe.closeSession.mockResolvedValue(paid);
+    bookingRepo.findOne.mockResolvedValueOnce({ status: EBookingStatus.EXPIRED, totalAmount: 90000 });
+    await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
+    expect(settlement.settlePaidTransaction).toHaveBeenCalledWith(5, 90000, 'G1');
   });
 
   describe('expireOverdueBookings', () => {

@@ -12,6 +12,7 @@ export enum EPaymentMethod {
   MOMO = 'MOMO',
   VNPAY = 'VNPAY',
   PAYPAL = 'PAYPAL',
+  STRIPE = 'STRIPE',
 }
 
 export enum EPaymentChannel {
@@ -45,7 +46,7 @@ export enum EScheduleAction {
   REFUND = 'REFUND',
 }
 
-// Kết quả của một giao dịch theo lời cổng thanh toán, dùng chung cho cả ba cổng
+// Kết quả của một giao dịch theo lời cổng thanh toán, dùng chung cho mọi cổng
 export enum EGatewayState {
   PAID = 'PAID',
   // Khách đã đồng ý trả nhưng tiền chưa bị thu (chỉ có ở PayPal)

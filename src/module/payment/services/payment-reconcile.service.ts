@@ -23,6 +23,7 @@ import {
 import { MomoService } from './momo.service';
 import { PaymentSettlementService } from './payment-settlement.service';
 import { PaypalService } from './paypal.service';
+import { StripeService } from './stripe.service';
 import { VnpayService } from './vnpay.service';
 
 const EXPIRE_CRON_LOCK_KEY = 'cron:expire-overdue-bookings';
@@ -60,6 +61,7 @@ export class PaymentReconcileService {
     private readonly momoService: MomoService,
     private readonly vnpayService: VnpayService,
     private readonly paypalService: PaypalService,
+    private readonly stripeService: StripeService,
     private readonly redisService: RedisService,
   ) {}
 
@@ -80,6 +82,13 @@ export class PaymentReconcileService {
     // PayPal chỉ thu tiền khi máy chủ yêu cầu, sau khi khách đã đồng ý
     if (result.state === EGatewayState.APPROVED) {
       result = await this.captureIfPayable(transaction);
+    }
+    // Trang Stripe sống ít nhất 30 phút, dài hơn hạn của đơn nên phải tự đóng
+    if (
+      result.state === EGatewayState.PENDING &&
+      transaction.method === EPaymentMethod.STRIPE
+    ) {
+      result = await this.closeStripeIfStale(transaction, result);
     }
     await this.applyResult(transaction, result);
     return result.state;
@@ -197,6 +206,9 @@ export class PaymentReconcileService {
     if (method === EPaymentMethod.PAYPAL && gatewayOrderId) {
       return this.paypalService.queryPayment(gatewayOrderId, transaction.amount);
     }
+    if (method === EPaymentMethod.STRIPE && gatewayOrderId) {
+      return this.stripeService.queryPayment(gatewayOrderId, gatewayOrderCode);
+    }
     // Link cũ thiếu dữ liệu tra cứu, chỉ còn cách chờ cổng gọi về
     return Promise.resolve(unpaidResult(EGatewayState.UNKNOWN));
   }
@@ -219,6 +231,27 @@ export class PaymentReconcileService {
       transaction.gatewayOrderId,
       transaction.gatewayOrderCode,
       transaction.amount,
+    );
+  }
+
+  /** Đóng trang Stripe khi đơn đã kết thúc, hết hạn hoặc đã đổi tổng tiền. */
+  private async closeStripeIfStale(
+    transaction: PaymentTransaction,
+    current: IGatewayResult,
+  ): Promise<IGatewayResult> {
+    const booking = await this.bookingRepository.findOne({
+      where: { id: transaction.bookingId },
+    });
+    const canStillPay =
+      booking?.status === EBookingStatus.PENDING &&
+      booking.totalAmount === transaction.amount &&
+      (!booking.expiredAt || booking.expiredAt.getTime() > Date.now());
+    if (canStillPay || !transaction.gatewayOrderId) {
+      return current;
+    }
+    return this.stripeService.closeSession(
+      transaction.gatewayOrderId,
+      transaction.gatewayOrderCode,
     );
   }
 
