@@ -10,6 +10,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  IsBoolean,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { EMovieStatus } from '../enums/movie.enum';
@@ -198,4 +199,10 @@ export class UpdateMovieRequestDto {
   @IsInt()
   @Min(0)
   ageLimit?: number;
+
+  // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục; form có ảnh gửi giá trị dạng chuỗi
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => value === true || value === 'true')
+  @IsBoolean()
+  isConfirmed?: boolean;
 }

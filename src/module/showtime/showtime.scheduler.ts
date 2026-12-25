@@ -176,13 +176,19 @@ export class ShowtimeSchedulerService {
       if (expiredMovies.length > 0) {
         const expiredMovieIds = expiredMovies.map((m) => m.id);
 
-        await this.showtimeRepository.update(
-          {
-            movieId: In(expiredMovieIds),
-            status: EShowtimeStatus.SCHEDULED,
-          },
-          { status: EShowtimeStatus.CANCELLED },
-        );
+        // QUY TẮC NGHIỆP VỤ: suất đã có khách đặt không bao giờ bị hủy tự động, quản lý phải xác nhận
+        await this.showtimeRepository
+          .createQueryBuilder()
+          .update(Showtime)
+          .set({ status: EShowtimeStatus.CANCELLED })
+          .where('"movieId" IN (:...expiredMovieIds)', { expiredMovieIds })
+          .andWhere('"status" = :scheduled', {
+            scheduled: EShowtimeStatus.SCHEDULED,
+          })
+          .andWhere(
+            `NOT EXISTS (SELECT 1 FROM "bookings" b WHERE b."showtimeId" = "showtimes"."id" AND b."status" IN ('PENDING', 'PAID'))`,
+          )
+          .execute();
 
         await this.movieRepository.update(
           { id: In(expiredMovieIds) },

@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
@@ -8,6 +8,10 @@ import { HOME_CACHE_KEY } from '../home/home.service';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
+import {
+  IAffectedShowtime,
+  ShowtimeImpactService,
+} from '../showtime/showtime-impact.service';
 import {
   CreateMovieRequestDto,
   GetMoviesQueryDto,
@@ -34,6 +38,8 @@ export interface IMovieListItemResponse {
   status: EMovieStatus;
 }
 
+const VIETNAM_OFFSET = '+07:00';
+
 const ALLOWED_MOVIE_SORT_COLUMNS: Record<string, string> = {
   id: 'movie.id',
   title: 'movie.title',
@@ -55,6 +61,9 @@ export class MovieService {
     private readonly promotionRepository: Repository<Promotion>,
     private readonly cloudinaryService: CloudinaryService,
     private readonly redisService: RedisService,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
+    private readonly impactService: ShowtimeImpactService,
   ) {}
 
   async createMovie(
@@ -98,6 +107,10 @@ export class MovieService {
       );
     }
 
+    // Hỏi lại quản lý trước khi tải ảnh lên, tránh tải thừa khi chưa được xác nhận
+    const affected = await this.findShowtimesToCancel(movie, request);
+    this.impactService.assertCancelConfirmed(affected, request.isConfirmed);
+
     const posterUrl = await this.resolvePosterUrl(
       request,
       poster,
@@ -122,7 +135,12 @@ export class MovieService {
     if (request.language !== undefined) movie.language = request.language;
     if (request.ageLimit !== undefined) movie.ageLimit = request.ageLimit;
 
-    const updatedMovie = await this.movieRepository.save(movie);
+    const updatedMovie = await this.dataSource.transaction(async (manager) => {
+      const saved = await manager.save(Movie, movie);
+      await this.impactService.cancelInTransaction(manager, affected);
+      return saved;
+    });
+    this.impactService.announceCancelled(affected);
     await this.invalidateHomeCache();
     return new ApiResponse(true, 'Cập nhật phim thành công', updatedMovie);
   }
@@ -237,6 +255,28 @@ export class MovieService {
       formattedMovies,
       { page, pageSize, totalItems, totalPages },
     );
+  }
+
+  /** Suất phải hủy khi ngừng chiếu phim hoặc rút ngắn ngày chiếu, kể cả suất chưa ai đặt. */
+  private async findShowtimesToCancel(
+    movie: Movie,
+    request: UpdateMovieRequestDto,
+  ): Promise<IAffectedShowtime[]> {
+    if (
+      request.status === EMovieStatus.STOPPED &&
+      movie.status !== EMovieStatus.STOPPED
+    ) {
+      return this.impactService.findUpcoming({ movieId: movie.id });
+    }
+    if (request.screeningEndDate) {
+      // Ngày kết thúc vẫn được chiếu đến hết ngày theo giờ Việt Nam
+      const lastDay = request.screeningEndDate.toISOString().slice(0, 10);
+      return this.impactService.findUpcoming({
+        movieId: movie.id,
+        startsAfter: new Date(`${lastDay}T23:59:59.999${VIETNAM_OFFSET}`),
+      });
+    }
+    return [];
   }
 
   private async resolvePosterUrl(

@@ -2,9 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { Booking } from '../../booking/entities/booking.entity';
 import { EBookingStatus } from '../../booking/enums/booking.enum';
+import { MailService } from '../../mails/mail.service';
 import { ENotificationType } from '../../notification/enums/notification.enum';
 import { RedisService } from '../../redis/redis.service';
 import { EShowtimeStatus } from '../../showtime/enums/EShowTimeStatus.enum';
@@ -15,10 +16,19 @@ import { LOYALTY_EARN_RATE } from '../constants/loyalty.constants';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
 import { EPaymentStatus, ERefundReason } from '../enums/payment.enum';
+import { formatVietnamTime } from '../utils/format-vietnam-time';
+import { openRefund } from '../utils/open-refund';
 import { restoreBookingResources } from '../utils/restore-booking-resources';
+import { PaymentSettlementService } from './payment-settlement.service';
 
 // Số đơn tối đa xử lý trong một lượt quét để transaction không dồn quá lâu
 const REFUND_SWEEP_BATCH_SIZE = 200;
+
+export interface IClosedBooking {
+  booking: Booking;
+  seatIds: number[];
+  wasPaid: boolean;
+}
 
 @Injectable()
 export class RefundService {
@@ -31,6 +41,8 @@ export class RefundService {
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly settlementService: PaymentSettlementService,
+    private readonly mailService: MailService,
   ) {}
 
   @OnEvent('showtime.cancelled')
@@ -76,11 +88,12 @@ export class RefundService {
   }
 
   private async cancelBookingForShowtime(bookingId: number): Promise<void> {
-    const result = await this.dataSource.transaction(async (manager) => {
+    const closed = await this.dataSource.transaction(async (manager) => {
       const booking = await manager.findOne(Booking, {
         where: { id: bookingId },
         lock: { mode: 'pessimistic_write' },
       });
+      // Tác vụ định kỳ và sự kiện có thể cùng xử lý một đơn, lần sau bỏ qua
       if (
         !booking ||
         (booking.status !== EBookingStatus.PAID &&
@@ -88,75 +101,18 @@ export class RefundService {
       ) {
         return null;
       }
-
-      // Khách đã vào rạp thì không tự hoàn tiền, để quản lý xử lý thủ công
-      const usedTickets = await manager.count(Ticket, {
-        where: { bookingId, status: ETicketStatus.USED },
-      });
-      if (usedTickets > 0) {
-        return null;
-      }
-
-      const wasPaid = booking.status === EBookingStatus.PAID;
-      await manager.update(
-        Booking,
-        { id: bookingId },
-        { status: EBookingStatus.CANCELLED },
+      return this.closeBooking(
+        manager,
+        booking,
+        ERefundReason.SHOWTIME_CANCELLED,
       );
-      await manager.update(
-        Ticket,
-        { bookingId },
-        { status: ETicketStatus.CANCELLED },
-      );
-      await manager.update(
-        Payment,
-        { bookingId },
-        {
-          status: wasPaid
-            ? EPaymentStatus.REFUND_PENDING
-            : EPaymentStatus.FAILED,
-        },
-      );
-      // Tiền trả qua cổng cũng chuyển sang chờ hoàn, nơi còn giữ mã giao dịch để đối soát
-      await manager.update(
-        PaymentTransaction,
-        { bookingId, status: EPaymentStatus.SUCCESS },
-        {
-          status: EPaymentStatus.REFUND_PENDING,
-          refundReason: ERefundReason.SHOWTIME_CANCELLED,
-        },
-      );
-      const seatIds = await restoreBookingResources(manager, booking);
-
-      // Thu lại điểm thưởng đã cộng khi đơn được thanh toán
-      const earnedPoints = Math.floor(booking.totalAmount * LOYALTY_EARN_RATE);
-      if (wasPaid && booking.userId && earnedPoints > 0) {
-        await manager
-          .createQueryBuilder()
-          .update(User)
-          .set({
-            loyaltyPoints: () => 'GREATEST("loyaltyPoints" - :earnedPoints, 0)',
-          })
-          .where('id = :userId', { userId: booking.userId, earnedPoints })
-          .execute();
-      }
-
-      return { booking, seatIds, wasPaid };
     });
-
-    if (!result) {
+    if (!closed) {
       return;
     }
 
-    const { booking, seatIds, wasPaid } = result;
-    const holderId = booking.staffId ?? booking.userId;
-    if (seatIds.length > 0 && holderId) {
-      await this.redisService.releaseSeatsByOwner(
-        booking.showtimeId,
-        seatIds,
-        holderId,
-      );
-    }
+    await this.releaseClosedSeats(closed);
+    const { booking, wasPaid } = closed;
     this.logger.log(
       `Đã hủy đơn ${booking.bookingCode} do suất chiếu bị hủy${wasPaid ? ', chờ hoàn tiền' : ''}`,
     );
@@ -167,6 +123,173 @@ export class RefundService {
         ? `Rất tiếc, suất chiếu của đơn ${booking.bookingCode} đã bị hủy. Tiền vé sẽ được hoàn lại cho bạn.`
         : `Rất tiếc, suất chiếu của đơn ${booking.bookingCode} đã bị hủy. Đơn chưa thanh toán đã được đóng.`,
     );
+    if (wasPaid) {
+      await this.emailCancelled(booking.id);
+    }
+  }
+
+  /**
+   * Đóng một đơn vì lý do từ phía rạp: hủy vé, trả tài nguyên và mở khoản hoàn cho toàn bộ số tiền đã trả.
+   * Phải gọi trong transaction đang khóa đơn.
+   *
+   * @param manager EntityManager của transaction
+   * @param booking Đơn đang ở trạng thái PAID hoặc PENDING, đã được khóa
+   * @param reason Lý do hoàn tiền
+   */
+  async closeBooking(
+    manager: EntityManager,
+    booking: Booking,
+    reason: ERefundReason,
+  ): Promise<IClosedBooking> {
+    const bookingId = booking.id;
+    const wasPaid = booking.status === EBookingStatus.PAID;
+
+    // Bước 1: Hủy đơn và vé; vé đã soát giữ nguyên trạng thái để còn lịch sử soát vé
+    await manager.update(
+      Booking,
+      { id: bookingId },
+      { status: EBookingStatus.CANCELLED },
+    );
+    await manager.update(
+      Ticket,
+      { bookingId, status: ETicketStatus.ACTIVE },
+      { status: ETicketStatus.CANCELLED },
+    );
+
+    // Bước 2: Mở khoản hoàn cho số tiền khách đã trả
+    if (wasPaid) {
+      await this.refundPaidMoney(manager, booking, reason);
+    } else {
+      await manager.update(
+        Payment,
+        { bookingId, status: EPaymentStatus.PENDING_PAYMENT },
+        { status: EPaymentStatus.FAILED },
+      );
+    }
+
+    // Bước 3: Trả ghế, điểm đã dùng, lượt mã giảm giá, kho bắp nước và thu lại điểm thưởng
+    const seatIds = await restoreBookingResources(manager, booking);
+    const earnedPoints = Math.floor(booking.totalAmount * LOYALTY_EARN_RATE);
+    if (wasPaid && booking.userId && earnedPoints > 0) {
+      await manager
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          loyaltyPoints: () => 'GREATEST("loyaltyPoints" - :earnedPoints, 0)',
+        })
+        .where('id = :userId', { userId: booking.userId, earnedPoints })
+        .execute();
+    }
+    return { booking, seatIds, wasPaid };
+  }
+
+  /** Mở lại ghế cho người khác sau khi transaction đóng đơn đã lưu xong. */
+  async releaseClosedSeats({
+    booking,
+    seatIds,
+  }: IClosedBooking): Promise<void> {
+    const holderId = booking.staffId ?? booking.userId;
+    if (seatIds.length > 0 && holderId) {
+      await this.redisService.releaseSeatsByOwner(
+        booking.showtimeId,
+        seatIds,
+        holderId,
+      );
+    }
+    await this.settlementService.broadcastSeatUpdate(booking.showtimeId);
+  }
+
+  private async refundPaidMoney(
+    manager: EntityManager,
+    booking: Booking,
+    reason: ERefundReason,
+  ): Promise<void> {
+    const bookingId = booking.id;
+    const [payment, transaction] = await Promise.all([
+      manager.findOne(Payment, { where: { bookingId } }),
+      manager.findOne(PaymentTransaction, {
+        where: { bookingId, status: EPaymentStatus.SUCCESS },
+      }),
+    ]);
+    if (transaction) {
+      await manager.update(
+        PaymentTransaction,
+        { id: transaction.id },
+        { status: EPaymentStatus.REFUND_PENDING, refundReason: reason },
+      );
+    }
+    if (!payment) {
+      return;
+    }
+    await openRefund(manager, {
+      bookingId,
+      paymentTransactionId: transaction?.id ?? null,
+      method: payment.method,
+      amount: booking.totalAmount,
+      reason,
+      paymentCode:
+        transaction?.gatewayTransactionCode ?? payment.transactionCode,
+    });
+    await manager.update(
+      Payment,
+      { id: payment.id },
+      {
+        // Đơn 0 đồng không còn khoản nào phải trả
+        status:
+          booking.totalAmount > 0
+            ? EPaymentStatus.REFUND_PENDING
+            : EPaymentStatus.REFUNDED,
+      },
+    );
+  }
+
+  private async emailCancelled(bookingId: number): Promise<void> {
+    try {
+      const booking = await this.bookingRepository.findOne({
+        where: { id: bookingId },
+        relations: [
+          'user',
+          'showtime',
+          'showtime.movie',
+          'showtime.room',
+          'showtime.room.cinema',
+        ],
+      });
+      if (!booking?.user?.email) {
+        return;
+      }
+      const hasMoney = booking.totalAmount > 0;
+      await this.mailService.sendNoticeEmail({
+        toEmail: booking.user.email,
+        customerName: booking.user.fullName,
+        subject: `Suất chiếu bị hủy - đơn ${booking.bookingCode}`,
+        paragraphs: [
+          'Rất tiếc, suất chiếu bạn đã mua vé đã bị hủy. Vé trong đơn không còn hiệu lực.',
+          hasMoney
+            ? 'Bạn không cần làm gì thêm. Chúng tôi sẽ hoàn toàn bộ số tiền bạn đã trả và gửi email khi hoàn xong.'
+            : 'Điểm và mã giảm giá đã dùng cho đơn này đã được trả lại tài khoản của bạn.',
+        ],
+        details: [
+          ['Mã đơn', booking.bookingCode],
+          ['Phim', booking.showtime.movie.title],
+          ['Rạp', booking.showtime.room.cinema.name],
+          ['Giờ chiếu', formatVietnamTime(booking.showtime.publicStartTime)],
+          ...(hasMoney
+            ? ([
+                [
+                  'Số tiền sẽ hoàn',
+                  `${booking.totalAmount.toLocaleString('vi-VN')} đ`,
+                ],
+              ] as Array<[string, string]>)
+            : []),
+        ],
+      });
+    } catch (error) {
+      this.logger.error(
+        `Không gửi được email hủy suất cho đơn #${bookingId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
   }
 
   private notify(booking: Booking, subject: string, content: string): void {

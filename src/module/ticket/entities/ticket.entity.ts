@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Unique, Index } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
 import { Booking } from '../../booking/entities/booking.entity';
 import { Seat } from '../../cinema/entities/seat.entity';
 import { TicketPrice } from './ticket-price.entity';
@@ -7,7 +7,11 @@ import { ETicketStatus } from '../enums/ticket.enum';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('tickets')
-@Unique(['showtimeId', 'seatId'])
+// Vé đã hủy không giữ chỗ nữa, nhờ đó ghế được trả lại có thể bán cho người khác
+@Index('UQ_tickets_active_seat', ['showtimeId', 'seatId'], {
+  unique: true,
+  where: `"status" <> 'CANCELLED'`,
+})
 @Index(['showtimeId', 'status'])
 export class Ticket {
   @PrimaryGeneratedColumn()

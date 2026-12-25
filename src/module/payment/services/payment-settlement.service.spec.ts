@@ -10,6 +10,7 @@ import { RedisService } from '../../redis/redis.service';
 import { TicketService } from '../../ticket/ticket.service';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
+import { Refund } from '../entities/refund.entity';
 import {
   EPaymentChannel,
   EPaymentMethod,
@@ -29,6 +30,7 @@ describe('PaymentSettlementService', () => {
   const update = jest.fn();
   const generateTickets = jest.fn();
   const emit = jest.fn();
+  const save = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -70,7 +72,7 @@ describe('PaymentSettlementService', () => {
         ),
       ),
       find: jest.fn().mockResolvedValue([]),
-      save: jest.fn(), create: jest.fn((_e: unknown, data: unknown) => data),
+      save, create: jest.fn((_e: unknown, data: unknown) => data),
       createQueryBuilder: () => queryBuilder,
     };
 
@@ -115,6 +117,11 @@ describe('PaymentSettlementService', () => {
     expect(transactions[0]).toMatchObject({
       status: EPaymentStatus.REFUND_PENDING, refundReason: reason, receivedAmount: received,
     });
+    // Khoản phải trả lại nằm trong danh sách hoàn tiền của quản lý
+    expect(save).toHaveBeenCalledWith(
+      Refund,
+      expect.objectContaining({ bookingId: 1, paymentTransactionId: 5, amount: received ?? 90000, reason }),
+    );
     expect(booking.status).toBe(statusBefore);
     expect(generateTickets).not.toHaveBeenCalled();
     expect(emit).toHaveBeenCalledWith('notification.create', expect.objectContaining({ userId: 9 }));

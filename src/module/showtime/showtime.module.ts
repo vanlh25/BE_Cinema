@@ -6,6 +6,7 @@ import { Movie } from '../movie/entities/movie.entity';
 import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { Showtime } from './entities/showtime.entity';
+import { ShowtimeImpactService } from './showtime-impact.service';
 import { ShowtimeController } from './showtime.controller';
 import { ShowtimeSchedulerService } from './showtime.scheduler';
 import { ShowtimeService } from './showtime.service';
@@ -22,7 +23,7 @@ import { ShowtimeService } from './showtime.service';
     ]),
   ],
   controllers: [ShowtimeController],
-  providers: [ShowtimeService, ShowtimeSchedulerService],
-  exports: [ShowtimeService],
+  providers: [ShowtimeService, ShowtimeSchedulerService, ShowtimeImpactService],
+  exports: [ShowtimeService, ShowtimeImpactService],
 })
 export class ShowtimeModule {}

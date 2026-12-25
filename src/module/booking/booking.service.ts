@@ -12,8 +12,8 @@ import { Seat } from '../cinema/entities/seat.entity';
 import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { ENotificationType } from '../notification/enums/notification.enum';
-import { PaymentTransaction } from '../payment/entities/payment-transaction.entity';
-import { EPaymentStatus } from '../payment/enums/payment.enum';
+import { Refund } from '../payment/entities/refund.entity';
+import { ScheduleChange } from '../payment/entities/schedule-change.entity';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { EDiscountType } from '../promotion/enums/promotion.enum';
 import { RedisService } from '../redis/redis.service';
@@ -59,13 +59,23 @@ export interface IShowtimeSeatsResponse {
   allUnavailableSeatIds: number[];
 }
 
-// Khoản tiền đã nhận nhưng phải trả lại, không kèm link hay dữ liệu nội bộ của cổng
-export type PendingRefund = Pick<
-  PaymentTransaction,
-  'id' | 'method' | 'amount' | 'receivedAmount' | 'refundReason' | 'paidAt'
+// Tình trạng hoàn tiền cho khách xem, không kèm ghi chú nội bộ của quản lý
+export type BookingRefund = Pick<
+  Refund,
+  | 'id'
+  | 'method'
+  | 'amount'
+  | 'reason'
+  | 'status'
+  | 'refundCode'
+  | 'refundedAt'
+  | 'createdAt'
 >;
 
-export type BookingDetail = Booking & { pendingRefunds: PendingRefund[] };
+export type BookingDetail = Booking & {
+  refunds: BookingRefund[];
+  scheduleChange: ScheduleChange | null;
+};
 
 export interface IUpdateConcessionsResponse {
   ticketTotal: number;
@@ -865,23 +875,29 @@ export class BookingService {
       );
     }
 
-    const pendingRefunds = await this.dataSource
-      .getRepository(PaymentTransaction)
-      .find({
-        where: { bookingId, status: EPaymentStatus.REFUND_PENDING },
+    const [refunds, scheduleChange] = await Promise.all([
+      this.dataSource.getRepository(Refund).find({
+        where: { bookingId },
         select: [
           'id',
           'method',
           'amount',
-          'receivedAmount',
-          'refundReason',
-          'paidAt',
+          'reason',
+          'status',
+          'refundCode',
+          'refundedAt',
+          'createdAt',
         ],
         order: { id: 'ASC' },
-      });
+      }),
+      this.dataSource
+        .getRepository(ScheduleChange)
+        .findOne({ where: { bookingId } }),
+    ]);
     return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', {
       ...booking,
-      pendingRefunds,
+      refunds,
+      scheduleChange,
     });
   }
 
