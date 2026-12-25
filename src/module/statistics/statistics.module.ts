@@ -6,6 +6,7 @@ import { Movie } from '../movie/entities/movie.entity';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { StatisticsController } from './statistics.controller';
+import { SalesReportService } from './sales-report.service';
 import { StatisticsService } from './statistics.service';
 
 @Module({
@@ -13,7 +14,7 @@ import { StatisticsService } from './statistics.service';
     TypeOrmModule.forFeature([Booking, Ticket, Showtime, Movie, Cinema]),
   ],
   controllers: [StatisticsController],
-  providers: [StatisticsService],
+  providers: [StatisticsService, SalesReportService],
   exports: [StatisticsService],
 })
 export class StatisticsModule {}
