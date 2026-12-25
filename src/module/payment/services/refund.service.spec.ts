@@ -11,6 +11,8 @@ import {
   ERefundReason,
 } from '../enums/payment.enum';
 import { ConcessionStock } from '../../concession/entities/concession-stock.entity';
+import { PointTransaction } from '../../loyalty/entities/point-transaction.entity';
+import { User } from '../../users/entities/user.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { RefundService } from './refund.service';
 
@@ -20,6 +22,7 @@ describe('RefundService.closeBooking', () => {
     findOne: jest.fn((entity: unknown) => Promise.resolve(rows.get(entity) ?? null)),
     find: jest.fn().mockResolvedValue([]),
     update: jest.fn(),
+    insert: jest.fn(),
     save: jest.fn(),
     create: jest.fn((_entity: unknown, data: unknown) => data),
     createQueryBuilder: jest.fn(() => builder),
@@ -72,6 +75,18 @@ describe('RefundService.closeBooking', () => {
     expect(manager.update).toHaveBeenCalledWith(Payment, { id: 7 }, { status: EPaymentStatus.REFUNDED });
     await close({ ...booking, status: EBookingStatus.PENDING } as Booking);
     expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [50000, 26000, -24000],
+    [10000, 0, -10000],
+  ])('takes back the points given with the order, balance %i becomes %i', async (balance, left, amount) => {
+    rows.set(User, { id: 9, loyaltyPoints: balance });
+    await close({ ...booking, pointsEarned: 24000 } as Booking);
+    expect(manager.update).toHaveBeenCalledWith(User, { id: 9 }, { loyaltyPoints: left });
+    expect(manager.insert).toHaveBeenCalledWith(PointTransaction, expect.objectContaining({
+      type: 'REVOKED', amount, balanceAfter: left,
+    }));
   });
 
   it('puts food back in the stock of the right cinema unless it was handed over', async () => {

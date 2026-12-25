@@ -17,6 +17,7 @@ import { EAudienceType } from '../pricing/enums/pricing.enum';
 import { PricingService } from '../pricing/pricing.service';
 import { EDayType } from '../ticket/enums/ticket.enum';
 import { Ticket } from '../ticket/entities/ticket.entity';
+import { PointTransaction } from '../loyalty/entities/point-transaction.entity';
 import { User } from '../users/entities/user.entity';
 import { EUserRole, EUserStatus } from '../users/enums/user.enum';
 import { BookingService } from './booking.service';
@@ -98,6 +99,7 @@ describe('BookingService', () => {
       create: jest.Mock;
       save: jest.Mock;
       update: jest.Mock;
+      insert: jest.Mock;
       delete: jest.Mock;
       createQueryBuilder: jest.Mock;
     };
@@ -176,6 +178,7 @@ describe('BookingService', () => {
           Promise.resolve({ id: 500, ...(data as object) }),
         ),
         update: jest.fn().mockResolvedValue({ affected: 1 }),
+        insert: jest.fn().mockResolvedValue(undefined),
         delete: jest.fn().mockResolvedValue({ affected: 1 }),
         createQueryBuilder: jest.fn().mockReturnValue(qbMock),
       },
@@ -487,6 +490,18 @@ describe('BookingService', () => {
       await expect(
         service.quoteBooking(customerUser, { ...order, promotionCode: 'GIAM' }),
       ).rejects.toMatchObject(withCode(code));
+    });
+
+    it('không cho dùng mã sinh nhật của khách khác', async () => {
+      usePromotion({ ...promotion, ownerUserId: 999 });
+      await expect(
+        service.quoteBooking(customerUser, { ...order, promotionCode: 'GIAM' }),
+      ).rejects.toMatchObject(withCode('PROMOTION_INVALID'));
+
+      usePromotion({ ...promotion, ownerUserId: customerUser.id });
+      await expect(
+        service.quoteBooking(customerUser, { ...order, promotionCode: 'GIAM' }),
+      ).resolves.toMatchObject({ success: true });
     });
 
     it('chỉ dùng số điểm cần cho phần voucher chưa giảm hết', async () => {
@@ -853,6 +868,7 @@ describe('BookingService', () => {
         promotionId: 12,
         bookingCode: 'BK-TEST-01',
         pointsUsed: 5000,
+        loyaltyPoints: 1000,
         status: EBookingStatus.PENDING,
         // Cùng một mock trả lời cho cả truy vấn suất chiếu khi tìm rạp để trả kho
         room: { cinemaId: 5 },
@@ -869,6 +885,14 @@ describe('BookingService', () => {
 
       expect(result.success).toBe(true);
       expect(queryRunnerMock.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(queryRunnerMock.manager.insert).toHaveBeenCalledWith(
+        PointTransaction,
+        expect.objectContaining({
+          type: 'RETURNED',
+          amount: 5000,
+          balanceAfter: 6000,
+        }),
+      );
       expect(queryRunnerMock.manager.update).toHaveBeenCalledWith(
         Booking,
         { id: 90 },

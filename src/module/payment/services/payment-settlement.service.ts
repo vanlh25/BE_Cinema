@@ -14,14 +14,19 @@ import {
   ESeatHoldStatus,
 } from '../../booking/enums/booking.enum';
 import { SeatGateway } from '../../booking/seat.gateway';
+import { EPointChange } from '../../loyalty/enums/loyalty.enum';
+import { changePoints } from '../../loyalty/utils/change-points';
+import {
+  calculateEarnedPoints,
+  loadMemberSpend,
+  resolveTier,
+} from '../../loyalty/utils/member-tier';
 import { ENotificationType } from '../../notification/enums/notification.enum';
 import { RedisService } from '../../redis/redis.service';
 import { ShiftService } from '../../shift/shift.service';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Ticket } from '../../ticket/entities/ticket.entity';
 import { TicketService } from '../../ticket/ticket.service';
-import { User } from '../../users/entities/user.entity';
-import { LOYALTY_EARN_RATE } from '../constants/loyalty.constants';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
 import {
@@ -461,6 +466,11 @@ export class PaymentSettlementService {
     channel: EPaymentChannel,
     counterReceipt?: CounterReceipt,
   ): Promise<IPaidOrder> {
+    // Hạng xét trước khi đơn này được tính, để đơn vừa đủ mốc không tự hưởng mức của hạng mới
+    const spendBefore = canEarnPoints(booking)
+      ? await loadMemberSpend(manager, booking.userId)
+      : null;
+
     // Bước 1: Cập nhật trạng thái đơn và phần thanh toán tổng hợp
     await manager.update(
       Booking,
@@ -494,19 +504,38 @@ export class PaymentSettlementService {
       booking,
     );
 
-    // Bước 3: Cộng điểm tích lũy, tên cột phải để trong ngoặc kép theo PostgreSQL
-    const pointsEarned = canEarnPoints(booking)
-      ? Math.floor(booking.totalAmount * LOYALTY_EARN_RATE)
-      : 0;
-    if (pointsEarned > 0) {
-      await manager
-        .createQueryBuilder()
-        .update(User)
-        .set({ loyaltyPoints: () => '"loyaltyPoints" + :pointsEarned' })
-        .where('id = :userId', { userId: booking.userId, pointsEarned })
-        .execute();
-    }
+    // Bước 3: Cộng điểm theo hạng của khách
+    const pointsEarned = await this.earnPoints(manager, booking, spendBefore);
     return { booking, tickets, pointsEarned };
+  }
+
+  /**
+   * Cộng điểm và nhớ số điểm trên đơn để khi hoàn tiền thu lại đúng bằng đó.
+   *
+   * @param spendBefore Tiền đã trả trong 12 tháng, null khi đơn không được tích điểm
+   */
+  private async earnPoints(
+    manager: EntityManager,
+    booking: Booking,
+    spendBefore: number | null,
+  ): Promise<number> {
+    if (spendBefore === null) {
+      return 0;
+    }
+    const pointsEarned = calculateEarnedPoints(
+      booking.totalAmount,
+      resolveTier(spendBefore).earnRate,
+    );
+    if (pointsEarned > 0) {
+      await manager.update(Booking, { id: booking.id }, { pointsEarned });
+      await changePoints(manager, {
+        userId: booking.userId,
+        bookingId: booking.id,
+        type: EPointChange.EARNED,
+        amount: pointsEarned,
+      });
+    }
+    return pointsEarned;
   }
 
   /** Việc làm sau khi tiền và vé đã lưu an toàn; lỗi ở đây không được làm hỏng kết quả thanh toán. */

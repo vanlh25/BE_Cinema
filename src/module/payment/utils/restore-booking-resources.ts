@@ -4,9 +4,10 @@ import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { ESeatHoldStatus } from '../../booking/enums/booking.enum';
 import { returnStock } from '../../concession/utils/concession-stock';
+import { EPointChange } from '../../loyalty/enums/loyalty.enum';
+import { changePoints } from '../../loyalty/utils/change-points';
 import { Promotion } from '../../promotion/entities/promotion.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
-import { User } from '../../users/entities/user.entity';
 
 /**
  * Trả lại mọi tài nguyên mà một đơn đã chiếm: ghế, điểm đã dùng, lượt mã giảm giá và tồn kho bắp nước.
@@ -37,15 +38,12 @@ export async function restoreBookingResources(
   }
 
   if (booking.userId && booking.pointsUsed > 0) {
-    await manager
-      .createQueryBuilder()
-      .update(User)
-      .set({ loyaltyPoints: () => '"loyaltyPoints" + :pointsUsed' })
-      .where('id = :userId', {
-        userId: booking.userId,
-        pointsUsed: booking.pointsUsed,
-      })
-      .execute();
+    await changePoints(manager, {
+      userId: booking.userId,
+      bookingId: booking.id,
+      type: EPointChange.RETURNED,
+      amount: booking.pointsUsed,
+    });
   }
 
   if (booking.promotionId) {

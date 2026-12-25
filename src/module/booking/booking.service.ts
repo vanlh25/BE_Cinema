@@ -34,6 +34,13 @@ import { ConcessionProduct } from '../concession/entities/concession-product.ent
 import { ConcessionStock } from '../concession/entities/concession-stock.entity';
 import { returnStock, takeStock } from '../concession/utils/concession-stock';
 import { EAgeRating, EMovieStatus } from '../movie/enums/movie.enum';
+import { EPointChange } from '../loyalty/enums/loyalty.enum';
+import { changePoints, IPointChange } from '../loyalty/utils/change-points';
+import {
+  calculateEarnedPoints,
+  loadMemberSpend,
+  resolveTier,
+} from '../loyalty/utils/member-tier';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Refund } from '../payment/entities/refund.entity';
 import { ScheduleChange } from '../payment/entities/schedule-change.entity';
@@ -51,6 +58,7 @@ import {
   assertPromotionFitsShowtime,
   assertPromotionMinOrder,
   calculatePromotionDiscount,
+  isPromotionOwnedBy,
 } from '../promotion/utils/promotion-rules';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
@@ -81,7 +89,11 @@ import {
 import { SeatGateway } from './seat.gateway';
 import { GuestInfoDto } from './dto/guest-info.dto';
 import { findSingleSeatGaps } from './utils/seat-gap';
-import { getSeatLockOwner, isBookingOwner } from './utils/booking-owner';
+import {
+  canEarnPoints,
+  getSeatLockOwner,
+  isBookingOwner,
+} from './utils/booking-owner';
 import {
   BookingActor,
   IGuestActor,
@@ -190,7 +202,6 @@ const SEAT_HOLD_TTL_SECONDS = 300;
 const SEAT_HOLD_DURATION_MS = SEAT_HOLD_TTL_SECONDS * 1000;
 // Thời gian tối đa giữ khóa tuần tự hóa các yêu cầu giữ ghế của cùng một khách
 const SEAT_HOLD_LOCK_TTL_SECONDS = 10;
-const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
 // QUY TẮC NGHIỆP VỤ: quầy bán thêm được một lúc sau giờ chiếu, khách mua online thì không
@@ -855,14 +866,14 @@ export class BookingService {
       isPreview,
     );
 
-    // 5c. Khóa dòng User và trừ điểm tích lũy atomic (có quote ngoặc kép "loyaltyPoints" chuẩn PostgreSQL)
+    // 5c. Khóa dòng User và tính số điểm sẽ dùng
     let pointsDiscountAmount = 0;
     let pointsUsed = 0;
     if (
       userId &&
       (order.redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))
     ) {
-      const loyaltyResult = await this.deductLoyaltyPointsInTransaction(
+      const loyaltyResult = await this.resolveLoyaltyPointsInTransaction(
         manager,
         userId,
         subtotal,
@@ -1009,6 +1020,14 @@ export class BookingService {
         bookingEntity,
       );
       savedBookingId = savedBooking.id;
+      if (userId) {
+        await this.changePointsOrThrow(queryRunner.manager, {
+          userId,
+          bookingId: savedBooking.id,
+          type: EPointChange.USED,
+          amount: -finalPointsUsed,
+        });
+      }
 
       // 5e. Chuyển toàn bộ SeatHold từ HOLDING sang CONFIRMED và kiểm tra đủ số lượng để chặn 2 request song song tạo đơn rỗng
       const confirmedCount = await this.confirmSeatHolds(
@@ -1774,34 +1793,12 @@ export class BookingService {
         }
 
         const pointsDelta = pointsUsed - (booking.pointsUsed || 0);
-        if (pointsDelta > 0) {
-          const deductRes = await queryRunner.manager
-            .createQueryBuilder()
-            .update(User)
-            .set({ loyaltyPoints: () => '"loyaltyPoints" - :delta' })
-            .where('id = :userId AND "loyaltyPoints" >= :delta', {
-              userId: lockedUser.id,
-              delta: pointsDelta,
-            })
-            .execute();
-          if (deductRes.affected !== 1) {
-            throw new CustomException(
-              HttpStatus.BAD_REQUEST,
-              'INSUFFICIENT_POINTS',
-              'Không đủ điểm tích lũy',
-            );
-          }
-        } else if (pointsDelta < 0) {
-          await queryRunner.manager
-            .createQueryBuilder()
-            .update(User)
-            .set({ loyaltyPoints: () => '"loyaltyPoints" + :refund' })
-            .where('id = :userId', {
-              userId: lockedUser.id,
-              refund: Math.abs(pointsDelta),
-            })
-            .execute();
-        }
+        await this.changePointsOrThrow(queryRunner.manager, {
+          userId: lockedUser.id,
+          bookingId: booking.id,
+          type: pointsDelta > 0 ? EPointChange.USED : EPointChange.RETURNED,
+          amount: -pointsDelta,
+        });
 
         updatedUserPoints = availablePoints - pointsUsed;
       }
@@ -1849,7 +1846,14 @@ export class BookingService {
         totalDiscountAmount,
         pointsUsed,
         totalAmount: newTotalAmount,
-        estimatedPointsEarned: Math.floor(newTotalAmount * LOYALTY_EARN_RATE),
+        estimatedPointsEarned: canEarnPoints(booking)
+          ? calculateEarnedPoints(
+              newTotalAmount,
+              resolveTier(
+                await loadMemberSpend(queryRunner.manager, booking.userId),
+              ).earnRate,
+            )
+          : 0,
         loyaltyPoints: updatedUserPoints,
       };
     } catch (error) {
@@ -2318,7 +2322,12 @@ export class BookingService {
       where: { code },
     });
 
-    if (!promotion || !promotion.isActive) {
+    // SECURITY: mã riêng của khách khác được báo như mã không có thật
+    if (
+      !promotion ||
+      !promotion.isActive ||
+      !isPromotionOwnedBy(promotion, userId)
+    ) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'PROMOTION_INVALID',
@@ -2513,7 +2522,11 @@ export class BookingService {
     };
   }
 
-  private async deductLoyaltyPointsInTransaction(
+  /**
+   * Kiểm tra và tính số điểm đơn sẽ dùng. Dòng user bị khóa tới hết transaction,
+   * còn việc trừ điểm làm sau khi đơn có mã để lịch sử điểm gắn được với đơn.
+   */
+  private async resolveLoyaltyPointsInTransaction(
     manager: EntityManager,
     userId: number,
     subtotal: number,
@@ -2568,27 +2581,20 @@ export class BookingService {
       ));
     }
 
-    if (pointsUsed > 0 && !isPreview) {
-      const updateRes = await manager
-        .createQueryBuilder()
-        .update(User)
-        .set({ loyaltyPoints: () => '"loyaltyPoints" - :pointsUsed' })
-        .where('id = :userId AND "loyaltyPoints" >= :pointsUsed', {
-          userId,
-          pointsUsed,
-        })
-        .execute();
-
-      if (updateRes.affected !== 1) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'INSUFFICIENT_POINTS',
-          'Không đủ điểm tích lũy để hoàn tất giao dịch',
-        );
-      }
-    }
-
     return { pointsUsed, pointsDiscountAmount };
+  }
+
+  private async changePointsOrThrow(
+    manager: EntityManager,
+    change: IPointChange,
+  ): Promise<void> {
+    if (!(await changePoints(manager, change))) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INSUFFICIENT_POINTS',
+        'Không đủ điểm tích lũy',
+      );
+    }
   }
 
   private parseDateStartVN(dateValue: Date | string): Date {

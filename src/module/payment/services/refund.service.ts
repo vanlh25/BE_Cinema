@@ -4,20 +4,19 @@ import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import {
-  canEarnPoints,
   getBookingContact,
   getSeatLockOwner,
 } from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
 import { EBookingStatus } from '../../booking/enums/booking.enum';
 import { MailService } from '../../mails/mail.service';
+import { EPointChange } from '../../loyalty/enums/loyalty.enum';
+import { changePoints } from '../../loyalty/utils/change-points';
 import { ENotificationType } from '../../notification/enums/notification.enum';
 import { RedisService } from '../../redis/redis.service';
 import { EShowtimeStatus } from '../../showtime/enums/EShowTimeStatus.enum';
 import { Ticket } from '../../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../../ticket/enums/ticket.enum';
-import { User } from '../../users/entities/user.entity';
-import { LOYALTY_EARN_RATE } from '../constants/loyalty.constants';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
 import { EPaymentStatus, ERefundReason } from '../enums/payment.enum';
@@ -176,16 +175,13 @@ export class RefundService {
 
     // Bước 3: Trả ghế, điểm đã dùng, lượt mã giảm giá, kho bắp nước và thu lại điểm thưởng
     const seatIds = await restoreBookingResources(manager, booking);
-    const earnedPoints = Math.floor(booking.totalAmount * LOYALTY_EARN_RATE);
-    if (wasPaid && canEarnPoints(booking) && earnedPoints > 0) {
-      await manager
-        .createQueryBuilder()
-        .update(User)
-        .set({
-          loyaltyPoints: () => 'GREATEST("loyaltyPoints" - :earnedPoints, 0)',
-        })
-        .where('id = :userId', { userId: booking.userId, earnedPoints })
-        .execute();
+    if (wasPaid && booking.userId && booking.pointsEarned > 0) {
+      await changePoints(manager, {
+        userId: booking.userId,
+        bookingId,
+        type: EPointChange.REVOKED,
+        amount: -booking.pointsEarned,
+      });
     }
     return { booking, seatIds, wasPaid };
   }
