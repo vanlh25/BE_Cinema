@@ -10,6 +10,8 @@ import {
   EPaymentStatus,
   ERefundReason,
 } from '../enums/payment.enum';
+import { ConcessionStock } from '../../concession/entities/concession-stock.entity';
+import { Showtime } from '../../showtime/entities/showtime.entity';
 import { RefundService } from './refund.service';
 
 describe('RefundService.closeBooking', () => {
@@ -70,5 +72,19 @@ describe('RefundService.closeBooking', () => {
     expect(manager.update).toHaveBeenCalledWith(Payment, { id: 7 }, { status: EPaymentStatus.REFUNDED });
     await close({ ...booking, status: EBookingStatus.PENDING } as Booking);
     expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it('puts food back in the stock of the right cinema unless it was handed over', async () => {
+    rows.set(Showtime, { room: { cinemaId: 5 } });
+    const food = [{ productId: 4, quantity: 2 }];
+    manager.find.mockResolvedValueOnce([]).mockResolvedValueOnce(food);
+    await close(booking);
+    expect(builder.update).toHaveBeenCalledWith(ConcessionStock);
+    expect(builder.where).toHaveBeenCalledWith(expect.any(String), { cinemaId: 5, productId: 4, quantity: 2 });
+
+    builder.update.mockClear();
+    manager.find.mockResolvedValueOnce([]).mockResolvedValueOnce(food);
+    await close({ ...booking, concessionsDeliveredAt: new Date() } as Booking);
+    expect(builder.update).not.toHaveBeenCalledWith(ConcessionStock);
   });
 });

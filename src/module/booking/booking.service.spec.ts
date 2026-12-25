@@ -2,11 +2,13 @@ import { HttpStatus } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { In } from 'typeorm';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Seat } from '../cinema/entities/seat.entity';
 import { ERoomType, ESeatStatus } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { ConcessionStock } from '../concession/entities/concession-stock.entity';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
@@ -46,6 +48,7 @@ describe('BookingService', () => {
   let ticketRepo: ReturnType<typeof createRepoMock>;
   let showtimeRepo: ReturnType<typeof createRepoMock>;
   let concessionRepo: ReturnType<typeof createRepoMock>;
+  let concessionStockRepo: ReturnType<typeof createRepoMock>;
   let promotionRepo: ReturnType<typeof createRepoMock>;
   let userRepo: ReturnType<typeof createRepoMock>;
   // Giá cố định, phụ thu bằng 0 trừ phần từng bài test cần
@@ -131,6 +134,7 @@ describe('BookingService', () => {
     ticketRepo = createRepoMock();
     showtimeRepo = createRepoMock();
     concessionRepo = createRepoMock();
+    concessionStockRepo = createRepoMock();
     promotionRepo = createRepoMock();
     userRepo = createRepoMock();
 
@@ -201,6 +205,10 @@ describe('BookingService', () => {
         {
           provide: getRepositoryToken(ConcessionProduct),
           useValue: concessionRepo,
+        },
+        {
+          provide: getRepositoryToken(ConcessionStock),
+          useValue: concessionStockRepo,
         },
         { provide: getRepositoryToken(Promotion), useValue: promotionRepo },
         { provide: getRepositoryToken(User), useValue: userRepo },
@@ -846,9 +854,14 @@ describe('BookingService', () => {
         bookingCode: 'BK-TEST-01',
         pointsUsed: 5000,
         status: EBookingStatus.PENDING,
+        // Cùng một mock trả lời cho cả truy vấn suất chiếu khi tìm rạp để trả kho
+        room: { cinemaId: 5 },
       });
       queryRunnerMock.manager.find
-        .mockResolvedValueOnce([{ seatId: 101 }, { seatId: 102 }])
+        .mockResolvedValueOnce([
+          { id: 1, seatId: 101 },
+          { id: 2, seatId: 102 },
+        ])
         .mockResolvedValueOnce([{ productId: 4, quantity: 2 }]);
       seatHoldRepo.find.mockResolvedValue([]);
 
@@ -863,7 +876,7 @@ describe('BookingService', () => {
       );
       expect(queryRunnerMock.manager.update).toHaveBeenCalledWith(
         SeatHold,
-        { bookingId: 90 },
+        { id: In([1, 2]) },
         { status: ESeatHoldStatus.RELEASED },
       );
       expect(redisServiceMock.releaseSeatsByOwner).toHaveBeenCalledWith(
@@ -871,6 +884,115 @@ describe('BookingService', () => {
         [101, 102],
         customerUser.id,
       );
+    });
+  });
+
+  describe('bán vé tại quầy', () => {
+    const staff: IAuthenticatedUser = {
+      ...customerUser,
+      id: 7,
+      role: EUserRole.STAFF,
+      cinemaId: 5,
+    };
+    const minutesAgo = (minutes: number) =>
+      new Date(Date.now() - minutes * 60 * 1000);
+    const openShowtime = (publicStartTime: Date) =>
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        movieId: 3,
+        status: EShowtimeStatus.ACTIVE,
+        publicStartTime,
+        movie: { ageRating: 'P' },
+        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE', cinemaId: 5 },
+      });
+
+    beforeEach(() => {
+      openShowtime(new Date(Date.now() + 60 * 60 * 1000));
+      seatRepo.find.mockResolvedValue([
+        { id: 101, roomId: 2, status: ESeatStatus.EMPTY, row: 'A', number: 1 },
+      ]);
+      seatHoldRepo.find.mockResolvedValue([]);
+      ticketRepo.find.mockResolvedValue([]);
+      redisServiceMock.holdSeatsAtomic.mockResolvedValue({ acquired: true });
+      redisServiceMock.getSeatHolders.mockResolvedValue(
+        new Map([[101, staff.id]]),
+      );
+    });
+
+    it('bán được trong 15 phút sau giờ chiếu, khách online thì không', async () => {
+      openShowtime(minutesAgo(14));
+      const seats = { showtimeId: 1, seatIds: [101] };
+      await expect(service.staffHoldSeats(staff, seats)).resolves.toMatchObject(
+        { success: true },
+      );
+      await expect(
+        service.holdSeats(customerUser.id, seats),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'SHOWTIME_ALREADY_STARTED' } },
+      });
+    });
+
+    it('quá 15 phút thì quầy cũng ngừng bán', async () => {
+      openShowtime(minutesAgo(16));
+      await expect(
+        service.staffHoldSeats(staff, { showtimeId: 1, seatIds: [101] }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'SHOWTIME_ALREADY_STARTED' } },
+      });
+    });
+
+    it.each([
+      { promotionCode: 'GIAM' },
+      { pointsToUse: 100 },
+      { redeemConcessionId: 4 },
+    ])('khách vãng lai không dùng được ưu đãi %o', async (discount) => {
+      await expect(
+        service.staffQuoteBooking(staff, {
+          showtimeId: 1,
+          seatIds: [101],
+          ...discount,
+        }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'USER_REQUIRED' } },
+      });
+    });
+
+    it('không nhận tài khoản nội bộ hoặc bị khóa làm khách của đơn', async () => {
+      userRepo.exists.mockResolvedValue(false);
+      await expect(
+        service.staffQuoteBooking(staff, {
+          showtimeId: 1,
+          seatIds: [101],
+          customerId: 1,
+        }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'USER_NOT_FOUND' } },
+      });
+      expect(userRepo.exists).toHaveBeenCalledWith({
+        where: { id: 1, role: 'CUSTOMER', status: 'ACTIVE' },
+      });
+    });
+
+    it('chỉ xét kho của đúng rạp có suất chiếu', async () => {
+      concessionRepo.find.mockResolvedValue([
+        { id: 4, name: 'Bắp', price: 50000, isActive: true },
+      ]);
+      concessionStockRepo.find.mockResolvedValue([
+        { productId: 4, quantity: 1 },
+      ]);
+      const order = { showtimeId: 1, seatIds: [101] };
+      await expect(
+        service.staffQuoteBooking(staff, {
+          ...order,
+          concessions: [{ productId: 4, quantity: 2 }],
+        }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'INSUFFICIENT_CONCESSION_STOCK' } },
+      });
+      expect(concessionStockRepo.find).toHaveBeenCalledWith({
+        where: { cinemaId: 5, productId: In([4]) },
+      });
     });
   });
 });

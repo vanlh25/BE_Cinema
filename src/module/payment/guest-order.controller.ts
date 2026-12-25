@@ -19,6 +19,7 @@ import {
   LookupGuestOrderDto,
 } from './dto/guest-order.dto';
 import { GuestOrderService, IGuestOrder } from './services/guest-order.service';
+import { IResendResult } from './services/ticket-email.service';
 
 @Controller('guest-orders')
 export class GuestOrderController {
@@ -42,6 +43,16 @@ export class GuestOrderController {
     @Ip() ip: string,
   ): Promise<ApiResponse<null>> {
     return this.guestOrderService.chooseSchedule(dto, ip);
+  }
+
+  @Post('resend-tickets')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async resendTickets(
+    @Body() dto: LookupGuestOrderDto,
+    @Ip() ip: string,
+  ): Promise<ApiResponse<IResendResult>> {
+    return this.guestOrderService.resendTickets(dto, ip);
   }
 
   @Get(':bookingCode')

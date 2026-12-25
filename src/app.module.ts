@@ -24,6 +24,7 @@ import { NotificationModule } from './module/notification/notification.module';
 import { PaymentModule } from './module/payment/payment.module';
 import { PricingModule } from './module/pricing/pricing.module';
 import { PromotionModule } from './module/promotion/promotion.module';
+import { ShiftModule } from './module/shift/shift.module';
 import { ShowtimeModule } from './module/showtime/showtime.module';
 import { TicketModule } from './module/ticket/ticket.module';
 import { UsersModule } from './module/users/users.module';
@@ -84,6 +85,7 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     PaymentModule,
     PricingModule,
     PromotionModule,
+    ShiftModule,
     ShowtimeModule,
     TicketModule,
     UsersModule,

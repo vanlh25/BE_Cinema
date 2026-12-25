@@ -87,6 +87,13 @@ export class Booking {
   @Column({ type: 'timestamptz', nullable: true })
   expiredAt: Date;
 
+  // Bắp nước của đơn chỉ được giao một lần; trống là chưa giao
+  @Column({ type: 'timestamptz', nullable: true })
+  concessionsDeliveredAt: Date | null;
+
+  @Column({ type: 'integer', nullable: true })
+  concessionsDeliveredById: number | null;
+
   @Index()
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

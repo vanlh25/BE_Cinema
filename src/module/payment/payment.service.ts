@@ -24,6 +24,7 @@ import { CreatePaymentUrlDto } from './dto/create-payment-url.dto';
 import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { Payment } from './entities/payment.entity';
 import {
+  COUNTER_PAYMENT_METHODS,
   EPaymentChannel,
   EPaymentMethod,
   EPaymentStatus,
@@ -274,17 +275,24 @@ export class PaymentService {
       );
     }
 
+    if (booking.source === EBookingSource.OFFLINE) {
+      return this.collectAtCounter(booking, currentUser, dto);
+    }
+    if (COUNTER_PAYMENT_METHODS.includes(dto.method)) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'INVALID_PAYMENT_METHOD',
+        'Cách thanh toán này chỉ áp dụng cho nhân viên bán vé tại quầy',
+      );
+    }
+
     // Trường hợp đơn sau khuyến mãi/đổi điểm có tổng tiền bằng 0đ: hoàn tất ngay không gửi sang cổng ngoài
     if (booking.totalAmount === 0) {
-      const channel =
-        booking.source === EBookingSource.OFFLINE
-          ? EPaymentChannel.COUNTER
-          : EPaymentChannel.ONLINE;
       await this.settlementService.confirmDirectPayment(
         booking.id,
         dto.method,
         `FREE-${Date.now()}`,
-        channel,
+        EPaymentChannel.ONLINE,
         booking.totalAmount,
       );
       return new ApiResponse(true, 'Xác nhận đơn miễn phí thành công', {
@@ -294,34 +302,56 @@ export class PaymentService {
       });
     }
 
-    // Trường hợp thanh toán tiền mặt tại quầy: bắt buộc vai trò STAFF/ADMIN và đơn OFFLINE
-    if (dto.method === EPaymentMethod.CASH) {
-      const isOperator =
-        currentUser.role === EUserRole.ADMIN ||
-        currentUser.role === EUserRole.STAFF;
-      if (!isOperator || booking.source !== EBookingSource.OFFLINE) {
-        throw new CustomException(
-          HttpStatus.FORBIDDEN,
-          'INVALID_PAYMENT_METHOD',
-          'Thanh toán tiền mặt chỉ áp dụng cho nhân viên bán vé tại quầy',
-        );
-      }
-
-      await this.settlementService.confirmDirectPayment(
-        booking.id,
-        EPaymentMethod.CASH,
-        `CASH-${Date.now()}`,
-        EPaymentChannel.COUNTER,
-        booking.totalAmount,
-      );
-      return new ApiResponse(true, 'Thanh toán tiền mặt thành công', {
-        bookingId: booking.id,
-        payUrl: '',
-        paymentRequired: false,
-      });
-    }
-
     return this.openGatewayExclusively(booking, dto.method, ipAddr);
+  }
+
+  /**
+   * Thu tiền tại quầy: tiền mặt, chuyển khoản hoặc quẹt thẻ, luôn ghi vào ca đang mở của người thu.
+   *
+   * @throws CustomException (403) Khi người gọi không phải nhân viên hoặc chọn cổng trực tuyến
+   * @throws CustomException (400) Khi chuyển khoản, quẹt thẻ mà thiếu mã giao dịch
+   */
+  private async collectAtCounter(
+    booking: Booking,
+    currentUser: BookingActor,
+    { method, referenceCode }: CreatePaymentUrlDto,
+  ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
+    const isOperator =
+      currentUser.role === EUserRole.ADMIN ||
+      currentUser.role === EUserRole.STAFF;
+    if (!isOperator || !COUNTER_PAYMENT_METHODS.includes(method)) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'INVALID_PAYMENT_METHOD',
+        'Đơn tại quầy chỉ nhận tiền mặt, chuyển khoản hoặc thẻ do nhân viên thu',
+      );
+    }
+    // Tiền mặt và đơn 0 đồng không có mã giao dịch để đối chiếu
+    const needsReference =
+      method !== EPaymentMethod.CASH && booking.totalAmount > 0;
+    if (needsReference && !referenceCode) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'REFERENCE_CODE_REQUIRED',
+        'Vui lòng nhập mã giao dịch trên biên lai hoặc app ngân hàng',
+      );
+    }
+    await this.settlementService.confirmDirectPayment(
+      booking.id,
+      method,
+      `${method}-${Date.now()}`,
+      EPaymentChannel.COUNTER,
+      booking.totalAmount,
+      {
+        staffId: currentUser.id,
+        referenceCode: needsReference ? (referenceCode ?? null) : null,
+      },
+    );
+    return new ApiResponse(true, 'Đã ghi nhận thanh toán tại quầy', {
+      bookingId: booking.id,
+      payUrl: '',
+      paymentRequired: false,
+    });
   }
 
   /** Bấm thanh toán hai lần liền nhau không được tạo ra hai link cùng trả được tiền. */

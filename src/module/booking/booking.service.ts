@@ -31,10 +31,13 @@ import {
   ERoomStatus,
 } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
+import { ConcessionStock } from '../concession/entities/concession-stock.entity';
+import { returnStock, takeStock } from '../concession/utils/concession-stock';
 import { EAgeRating, EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Refund } from '../payment/entities/refund.entity';
 import { ScheduleChange } from '../payment/entities/schedule-change.entity';
+import { restoreBookingResources } from '../payment/utils/restore-booking-resources';
 import { PricingService } from '../pricing/pricing.service';
 import { EAudienceType } from '../pricing/enums/pricing.enum';
 import {
@@ -56,7 +59,7 @@ import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { ETicketStatus } from '../ticket/enums/ticket.enum';
 import { User } from '../users/entities/user.entity';
-import { EUserRole } from '../users/enums/user.enum';
+import { EUserRole, EUserStatus } from '../users/enums/user.enum';
 import {
   ConcessionItemDto,
   CreateBookingDto,
@@ -190,6 +193,8 @@ const SEAT_HOLD_LOCK_TTL_SECONDS = 10;
 const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
+// QUY TẮC NGHIỆP VỤ: quầy bán thêm được một lúc sau giờ chiếu, khách mua online thì không
+export const COUNTER_LATE_SALE_MINUTES = 15;
 const VIETNAM_OFFSET = '+07:00';
 
 @Injectable()
@@ -211,6 +216,8 @@ export class BookingService {
     private readonly showtimeRepository: Repository<Showtime>,
     @InjectRepository(ConcessionProduct)
     private readonly concessionProductRepository: Repository<ConcessionProduct>,
+    @InjectRepository(ConcessionStock)
+    private readonly concessionStockRepository: Repository<ConcessionStock>,
     @InjectRepository(Promotion)
     private readonly promotionRepository: Repository<Promotion>,
     @InjectRepository(User)
@@ -376,7 +383,10 @@ export class BookingService {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
 
     // Bước 1: Kiểm tra suất chiếu tồn tại, còn mở bán và chưa tới giờ chiếu
-    const showtime = await this.validateBookableShowtime(dto.showtimeId);
+    const showtime = await this.validateBookableShowtime(
+      dto.showtimeId,
+      ownSeatIds === null,
+    );
 
     // Bước 2: Xác minh toàn bộ ghế tồn tại trong đúng phòng chiếu và không đang bảo trì
     await this.validateSeatsInRoom(uniqueSeatIds, showtime.roomId);
@@ -564,7 +574,17 @@ export class BookingService {
     if (isGuest(actor)) {
       this.assertNoGuestDiscount(dto);
     }
-    const order = await this.prepareOrder(toSeatOwner(actor), userId, dto);
+    return this.calculateQuote(toSeatOwner(actor), userId, dto, false);
+  }
+
+  /** Tính tiền chung cho khách tự đặt và quầy vé, không ghi gì xuống database. */
+  private async calculateQuote(
+    holderId: SeatOwner,
+    userId: number | null,
+    dto: CreateBookingDto,
+    isCounter: boolean,
+  ): Promise<ApiResponse<IBookingQuote>> {
+    const order = await this.prepareOrder(holderId, userId, dto, isCounter);
     const totals = await this.applyOrderDiscounts(
       this.dataSource.manager,
       userId,
@@ -610,7 +630,10 @@ export class BookingService {
     }
 
     // Bước 2: Kiểm tra suất chiếu còn mở bán và tất cả ghế thuộc đúng phòng chiếu
-    const showtime = await this.validateBookableShowtime(dto.showtimeId);
+    const showtime = await this.validateBookableShowtime(
+      dto.showtimeId,
+      isCounter,
+    );
     const seats = await this.validateSeatsInRoom(
       uniqueSeatIds,
       showtime.roomId,
@@ -631,6 +654,7 @@ export class BookingService {
     // Bước 4: Nạp giá bắp nước và kiểm tra tài khoản sử dụng điểm
     const { concessionItems } = await this.prepareConcessionItems(
       dto.concessions ?? [],
+      showtime.room.cinemaId,
     );
 
     if (
@@ -826,6 +850,7 @@ export class BookingService {
     // 5b. Trừ tồn kho bắp nước atomic theo thứ tự productId tăng dần để chống deadlock và overselling
     await this.deductConcessionStocksInTransaction(
       manager,
+      order.showtime.room.cinemaId,
       order.concessionItems,
       isPreview,
     );
@@ -1062,8 +1087,12 @@ export class BookingService {
           : '';
       this.eventEmitter.emit('notification.create', {
         userId,
-        subject: 'Đơn đặt vé chờ thanh toán',
-        content: `Bạn đã tạo đơn đặt vé mã ${bookingCode}. Vui lòng thanh toán ${finalTotalAmount.toLocaleString('vi-VN')} VNĐ trong vòng 5 phút để hoàn tất.${pointsMsg}`,
+        subject: staffId
+          ? 'Quầy vé vừa tạo đơn cho bạn'
+          : 'Đơn đặt vé chờ thanh toán',
+        content: staffId
+          ? `Nhân viên quầy vé vừa tạo đơn ${bookingCode} cho tài khoản của bạn, số tiền ${finalTotalAmount.toLocaleString('vi-VN')} VNĐ.${pointsMsg}`
+          : `Bạn đã tạo đơn đặt vé mã ${bookingCode}. Vui lòng thanh toán ${finalTotalAmount.toLocaleString('vi-VN')} VNĐ trong vòng 5 phút để hoàn tất.${pointsMsg}`,
         type: ENotificationType.SYSTEM,
         link: '/booking-history',
       });
@@ -1178,60 +1207,15 @@ export class BookingService {
       releasedShowtimeId = lockedBooking.showtimeId;
       releasedHolderId = getSeatLockOwner(lockedBooking);
 
-      // Bước 3: Tải danh sách ghế và bắp nước thuộc đơn trong cùng transaction
-      const [seatHolds, bookingConcessions] = await Promise.all([
-        queryRunner.manager.find(SeatHold, {
-          where: { bookingId: lockedBooking.id },
-        }),
-        queryRunner.manager.find(BookingConcession, {
-          where: { bookingId: lockedBooking.id },
-        }),
-      ]);
-      releasedSeatIds = seatHolds.map((hold) => hold.seatId);
-
-      // Bước 4: Đổi trạng thái đơn sang CANCELLED và giải phóng SeatHold sang RELEASED
+      // Bước 3: Đóng đơn rồi trả ghế, điểm, lượt mã giảm giá và kho bắp nước như khi đơn hết hạn
       await queryRunner.manager.update(
         Booking,
         { id: lockedBooking.id },
         { status: EBookingStatus.CANCELLED },
       );
-      await queryRunner.manager.update(
-        SeatHold,
-        { bookingId: lockedBooking.id },
-        { status: ESeatHoldStatus.RELEASED },
-      );
-
-      // Bước 5: Hoàn trả điểm tích lũy, lượt dùng voucher và tồn kho bắp nước
-      if (lockedBooking.userId && lockedBooking.pointsUsed > 0) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(User)
-          .set({
-            loyaltyPoints: () => '"loyaltyPoints" + :pointsUsed',
-          })
-          .where('id = :userId', {
-            userId: lockedBooking.userId,
-            pointsUsed: lockedBooking.pointsUsed,
-          })
-          .execute();
-      }
-
-      if (lockedBooking.promotionId) {
-        await queryRunner.manager
-          .createQueryBuilder()
-          .update(Promotion)
-          .set({
-            usedCount: () => 'GREATEST("usedCount" - 1, 0)',
-          })
-          .where('id = :promotionId', {
-            promotionId: lockedBooking.promotionId,
-          })
-          .execute();
-      }
-
-      await this.restoreConcessionStocksInTransaction(
+      releasedSeatIds = await restoreBookingResources(
         queryRunner.manager,
-        bookingConcessions,
+        lockedBooking,
       );
 
       await queryRunner.commitTransaction();
@@ -1253,7 +1237,7 @@ export class BookingService {
       await queryRunner.release();
     }
 
-    // Bước 6: Nhả khóa ghế Redis theo đúng chủ sở hữu và đồng bộ sơ đồ ghế realtime
+    // Bước 4: Nhả khóa ghế Redis theo đúng chủ sở hữu và đồng bộ sơ đồ ghế realtime
     if (releasedSeatIds.length > 0 && releasedHolderId) {
       await this.redisService.releaseSeatsByOwner(
         releasedShowtimeId,
@@ -1590,6 +1574,7 @@ export class BookingService {
     // Bước 1: Chuẩn bị danh sách bắp nước mới từ DB (không tin giá từ client)
     const { concessionItems } = await this.prepareConcessionItems(
       dto.concessions ?? [],
+      null,
     );
 
     let redeemProduct: ConcessionProduct | null = null;
@@ -1686,6 +1671,7 @@ export class BookingService {
           }),
           queryRunner.manager.findOne(Showtime, {
             where: { id: booking.showtimeId },
+            relations: ['room'],
           }),
           booking.promotionId
             ? queryRunner.manager.findOne(Promotion, {
@@ -1708,6 +1694,7 @@ export class BookingService {
       // Điều chỉnh tồn kho bắp nước theo delta giữa danh sách cũ và danh sách mới
       await this.applyConcessionStockDeltaInTransaction(
         queryRunner.manager,
+        showtime.room.cinemaId,
         oldConcessions,
         concessionItems,
       );
@@ -1911,13 +1898,64 @@ export class BookingService {
     return this.holdSeats(staff.id, dto, true);
   }
 
+  /** Xem trước tổng tiền của đơn tại quầy, cùng cách tính với lúc tạo đơn. */
+  async staffQuoteBooking(
+    staff: IAuthenticatedUser,
+    dto: CreateBookingDto,
+  ): Promise<ApiResponse<IBookingQuote>> {
+    await this.assertStaffShowtime(staff, dto.showtimeId);
+    const customerId = await this.checkCounterCustomer(dto);
+    return this.calculateQuote(staff.id, customerId, dto, true);
+  }
+
   async staffCreateBooking(
     staff: IAuthenticatedUser,
     dto: CreateBookingDto,
   ): Promise<ApiResponse<Booking>> {
-    const customerId = dto.customerId ?? null;
     await this.assertStaffShowtime(staff, dto.showtimeId);
+    const customerId = await this.checkCounterCustomer(dto);
     return this.createBooking(customerId, dto, staff.id);
+  }
+
+  /**
+   * Khách gắn vào đơn tại quầy phải là tài khoản khách đang hoạt động.
+   *
+   * @returns null với khách vãng lai
+   * @throws CustomException (400) Khi khách vãng lai dùng mã ưu đãi hoặc điểm
+   */
+  private async checkCounterCustomer(
+    dto: CreateBookingDto,
+  ): Promise<number | null> {
+    if (!dto.customerId) {
+      if (
+        dto.promotionCode?.trim() ||
+        dto.pointsToUse ||
+        dto.redeemConcessionId
+      ) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'USER_REQUIRED',
+          'Hãy chọn tài khoản khách hàng để dùng mã ưu đãi và điểm',
+        );
+      }
+      return null;
+    }
+    // SECURITY: nhân viên không được gắn tài khoản nội bộ vào đơn để tự tích điểm
+    const isCustomer = await this.userRepository.exists({
+      where: {
+        id: dto.customerId,
+        role: EUserRole.CUSTOMER,
+        status: EUserStatus.ACTIVE,
+      },
+    });
+    if (!isCustomer) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy tài khoản khách hàng đang hoạt động',
+      );
+    }
+    return dto.customerId;
   }
 
   /** SECURITY: nhân viên chỉ bán vé cho suất chiếu của rạp mình. */
@@ -1941,8 +1979,10 @@ export class BookingService {
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
+  /** @param isCounter Bán tại quầy, được trễ COUNTER_LATE_SALE_MINUTES phút so với giờ chiếu */
   private async validateBookableShowtime(
     showtimeId: number,
+    isCounter: boolean,
   ): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
@@ -1967,11 +2007,16 @@ export class BookingService {
       );
     }
 
-    if (new Date(showtime.publicStartTime).getTime() <= Date.now()) {
+    const lateMinutes = isCounter ? COUNTER_LATE_SALE_MINUTES : 0;
+    const saleEndsAt =
+      new Date(showtime.publicStartTime).getTime() + lateMinutes * 60 * 1000;
+    if (saleEndsAt <= Date.now()) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'SHOWTIME_ALREADY_STARTED',
-        'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
+        isCounter
+          ? `Suất chiếu đã bắt đầu quá ${COUNTER_LATE_SALE_MINUTES} phút, quầy không bán thêm vé`
+          : 'Suất chiếu đã bắt đầu, không thể tiếp tục đặt vé',
       );
     }
 
@@ -2182,8 +2227,14 @@ export class BookingService {
     }, 0);
   }
 
+  /**
+   * Nạp giá bắp nước từ database và kiểm tra sơ bộ kho của rạp.
+   *
+   * @param cinemaId Rạp cần kiểm tra kho; null khi đơn đã giữ sẵn một phần hàng nên chỉ xét phần chênh lệch sau
+   */
   private async prepareConcessionItems(
     concessions: ConcessionItemDto[],
+    cinemaId: number | null,
   ): Promise<{
     concessionItems: IComputedConcessionItem[];
     concessionTotal: number;
@@ -2201,9 +2252,19 @@ export class BookingService {
     }
 
     const productIds = [...quantityByProduct.keys()];
-    const products = await this.concessionProductRepository.find({
-      where: { id: In(productIds), isActive: true },
-    });
+    const [products, stocks] = await Promise.all([
+      this.concessionProductRepository.find({
+        where: { id: In(productIds), isActive: true },
+      }),
+      cinemaId === null
+        ? Promise.resolve<ConcessionStock[]>([])
+        : this.concessionStockRepository.find({
+            where: { cinemaId, productId: In(productIds) },
+          }),
+    ]);
+    const stockByProduct = new Map<number, number>(
+      stocks.map((stock) => [stock.productId, stock.quantity]),
+    );
     const productMap = new Map<number, ConcessionProduct>(
       products.map((p) => [p.id, p]),
     );
@@ -2221,11 +2282,12 @@ export class BookingService {
         );
       }
 
-      if (product.stockQuantity < quantity) {
+      const stock = stockByProduct.get(productId) ?? 0;
+      if (cinemaId !== null && stock < quantity) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'INSUFFICIENT_CONCESSION_STOCK',
-          `Sản phẩm "${product.name}" chỉ còn ${product.stockQuantity} trong kho`,
+          `Sản phẩm "${product.name}" chỉ còn ${stock} trong kho`,
         );
       }
 
@@ -2340,6 +2402,7 @@ export class BookingService {
 
   private async deductConcessionStocksInTransaction(
     manager: EntityManager,
+    cinemaId: number,
     items: IComputedConcessionItem[],
     isPreview: boolean,
   ): Promise<void> {
@@ -2352,14 +2415,14 @@ export class BookingService {
 
     for (const item of sortedItems) {
       const hasStock = isPreview
-        ? await manager.exists(ConcessionProduct, {
+        ? await manager.exists(ConcessionStock, {
             where: {
-              id: item.productId,
-              isActive: true,
-              stockQuantity: MoreThanOrEqual(item.quantity),
+              cinemaId,
+              productId: item.productId,
+              quantity: MoreThanOrEqual(item.quantity),
             },
           })
-        : await this.deductStock(manager, item);
+        : await takeStock(manager, cinemaId, item);
 
       if (!hasStock) {
         throw new CustomException(
@@ -2371,44 +2434,9 @@ export class BookingService {
     }
   }
 
-  /** Trừ kho nguyên tử, trả false khi không còn đủ hàng. */
-  private async deductStock(
-    manager: EntityManager,
-    item: IComputedConcessionItem,
-  ): Promise<boolean> {
-    const updateRes = await manager
-      .createQueryBuilder()
-      .update(ConcessionProduct)
-      .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-      .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
-        id: item.productId,
-        qty: item.quantity,
-      })
-      .execute();
-    return updateRes.affected === 1;
-  }
-
-  private async restoreConcessionStocksInTransaction(
-    manager: EntityManager,
-    concessions: Array<{ productId: number; quantity: number }>,
-  ): Promise<void> {
-    if (concessions.length === 0) {
-      return;
-    }
-
-    const sorted = [...concessions].sort((a, b) => a.productId - b.productId);
-    for (const item of sorted) {
-      await manager
-        .createQueryBuilder()
-        .update(ConcessionProduct)
-        .set({ stockQuantity: () => '"stockQuantity" + :qty' })
-        .where('id = :id', { id: item.productId, qty: item.quantity })
-        .execute();
-    }
-  }
-
   private async applyConcessionStockDeltaInTransaction(
     manager: EntityManager,
+    cinemaId: number,
     oldItems: BookingConcession[],
     newItems: IComputedConcessionItem[],
   ): Promise<void> {
@@ -2437,16 +2465,11 @@ export class BookingService {
     for (const productId of sortedProductIds) {
       const entry = deltaByProduct.get(productId)!;
       if (entry.delta > 0) {
-        const deductRes = await manager
-          .createQueryBuilder()
-          .update(ConcessionProduct)
-          .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-          .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
-            id: productId,
-            qty: entry.delta,
-          })
-          .execute();
-        if (deductRes.affected !== 1) {
+        const hasStock = await takeStock(manager, cinemaId, {
+          productId,
+          quantity: entry.delta,
+        });
+        if (!hasStock) {
           throw new CustomException(
             HttpStatus.BAD_REQUEST,
             'INSUFFICIENT_CONCESSION_STOCK',
@@ -2454,12 +2477,9 @@ export class BookingService {
           );
         }
       } else if (entry.delta < 0) {
-        await manager
-          .createQueryBuilder()
-          .update(ConcessionProduct)
-          .set({ stockQuantity: () => '"stockQuantity" + :qty' })
-          .where('id = :id', { id: productId, qty: Math.abs(entry.delta) })
-          .execute();
+        await returnStock(manager, cinemaId, [
+          { productId, quantity: -entry.delta },
+        ]);
       }
     }
   }

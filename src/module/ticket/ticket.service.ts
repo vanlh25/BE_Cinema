@@ -27,7 +27,9 @@ import { ENotificationType } from '../notification/enums/notification.enum';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 import { EUserRole } from '../users/enums/user.enum';
+import { BookingConcession } from '../booking/entities/booking-concession.entity';
 import {
+  CheckInOrderDto,
   CheckInTicketDto,
   GetCheckInHistoryQueryDto,
 } from './dto/ticket-checkin.dto';
@@ -54,9 +56,16 @@ export interface ICheckInHistoryResponse {
 
 export interface ITicketLookupResponse {
   lookupType: 'TICKET' | 'BOOKING' | 'PHONE';
+  // Trống khi tra theo số điện thoại vì chưa chọn đơn
+  bookingId: number | null;
   bookingCode: string;
   bookingStatus: EBookingStatus | null;
   tickets: Ticket[];
+  // Số vé còn soát được của cả đơn, để mời nhân viên soát chung khi chỉ quét một vé
+  pendingTicketCount: number;
+  concessions: Array<{ name: string; quantity: number }>;
+  concessionsDeliveredAt: Date | null;
+  hasEmail: boolean;
   // Chỉ có khi tra theo số điện thoại: các đơn để nhân viên chọn
   orders?: IPhoneOrder[];
 }
@@ -314,93 +323,17 @@ export class TicketService {
         );
       }
 
-      // Bước 3: Nạp thông tin đơn hàng và suất chiếu trong cùng transaction để xác thực điều kiện nghiệp vụ
-      const [booking, showtime] = await Promise.all([
-        manager.findOne(Booking, { where: { id: lockedTicket.bookingId } }),
-        manager.findOne(Showtime, {
-          where: { id: lockedTicket.showtimeId },
-          relations: ['room', 'room.cinema', 'movie'],
-        }),
-      ]);
-
-      if (!booking || booking.status !== EBookingStatus.PAID) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'BOOKING_NOT_PAID',
-          'Đơn đặt vé chưa hoàn tất thanh toán hoặc đã bị hủy',
-        );
-      }
-
-      if (!showtime) {
-        throw new CustomException(
-          HttpStatus.NOT_FOUND,
-          'SHOWTIME_NOT_FOUND',
-          'Không tìm thấy suất chiếu của vé này',
-        );
-      }
-
-      if (
-        showtime.status === EShowtimeStatus.CANCELLED ||
-        showtime.status === EShowtimeStatus.COMPLETED
-      ) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'SHOWTIME_NOT_VALID_FOR_CHECKIN',
-          'Suất chiếu của vé này đã kết thúc hoặc bị hủy',
-        );
-      }
-
-      // Bước 4: Kiểm tra khung giờ soát vé hợp lệ [publicStartTime - 60 phút, movieEndTime]
-      const nowMs = Date.now();
-      const startMs = new Date(showtime.publicStartTime).getTime();
-      const earliestCheckInMs = startMs - CHECKIN_EARLY_MINUTES * 60 * 1000;
-      const endMs = showtime.movieEndTime
-        ? new Date(showtime.movieEndTime).getTime()
-        : startMs + FALLBACK_SHOWTIME_DURATION_MS;
-
-      if (nowMs < earliestCheckInMs) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'CHECKIN_TOO_EARLY',
-          `Chưa đến giờ mở cửa soát vé (chỉ mở trước giờ chiếu ${CHECKIN_EARLY_MINUTES} phút)`,
-        );
-      }
-
-      if (nowMs > endMs) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'CHECKIN_EXPIRED',
-          'Suất chiếu của vé này đã kết thúc, không thể soát vé',
-        );
-      }
-
-      // Bước 5: Kiểm tra đúng rạp chiếu nếu nhân viên chỉ định rạp đang trực soát
-      if (dto?.cinemaId && showtime.room?.cinemaId !== dto.cinemaId) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'TICKET_WRONG_CINEMA',
-          `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không khớp rạp hiện tại`,
-        );
-      }
-
-      // Nhân viên chỉ soát vé của rạp được phân công; quản trị viên soát được mọi rạp
-      const operator = await manager.findOne(User, { where: { id: staffId } });
-      if (operator?.role === EUserRole.STAFF) {
-        if (!operator.cinemaId) {
-          throw new CustomException(
-            HttpStatus.FORBIDDEN,
-            'STAFF_CINEMA_NOT_ASSIGNED',
-            'Tài khoản chưa được phân công rạp, vui lòng liên hệ quản lý',
-          );
-        }
-        if (showtime.room?.cinemaId !== operator.cinemaId) {
-          throw new CustomException(
-            HttpStatus.BAD_REQUEST,
-            'TICKET_WRONG_CINEMA',
-            `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không thuộc rạp bạn phụ trách`,
-          );
-        }
-      }
+      // Bước 3: Kiểm tra đơn đã trả tiền, đúng giờ và đúng rạp
+      const booking = await manager.findOne(Booking, {
+        where: { id: lockedTicket.bookingId },
+      });
+      await this.assertCheckInAllowed(
+        manager,
+        booking,
+        lockedTicket.showtimeId,
+        staffId,
+        dto?.cinemaId,
+      );
 
       // Giá đã giảm theo đối tượng nên phải xem giấy tờ trước, vé chưa bị đánh dấu là đã dùng
       if (
@@ -414,7 +347,7 @@ export class TicketService {
         );
       }
 
-      // Bước 6: Đánh dấu vé đã soát (USED), ghi mốc thời gian và nhân viên soát vé
+      // Bước 4: Đánh dấu vé đã soát (USED), ghi mốc thời gian và nhân viên soát vé
       lockedTicket.isCheckedIn = true;
       lockedTicket.checkedInAt = new Date();
       lockedTicket.status = ETicketStatus.USED;
@@ -424,7 +357,7 @@ export class TicketService {
       checkedInTicketId = lockedTicket.id;
     });
 
-    // Bước 7: Nạp đầy đủ chi tiết vé sau khi commit và gửi thông báo cho khách hàng
+    // Bước 5: Nạp đầy đủ chi tiết vé sau khi commit và gửi thông báo cho khách hàng
     const checkedInTicket = await this.ticketRepository.findOne({
       where: { id: checkedInTicketId },
       relations: this.getTicketDetailRelations(),
@@ -452,6 +385,114 @@ export class TicketService {
       `Staff #${staffId} đã soát vé thành công: ${normalizedQrCode}`,
     );
     return new ApiResponse(true, 'Soát vé thành công', checkedInTicket);
+  }
+
+  /**
+   * Soát nhiều vé của một đơn trong một lần, hoặc tất cả cùng thành công hoặc không vé nào bị đánh dấu.
+   *
+   * @param bookingCode Mã đơn đặt vé
+   * @param staffId Nhân viên soát vé lấy từ JWT
+   * @param dto Các vé cần soát (bỏ trống là mọi vé còn lại) và xác nhận đã xem giấy tờ
+   * @returns Toàn bộ vé của đơn sau khi soát
+   * @throws CustomException (409) Khi đơn không còn vé nào để soát hoặc chưa xem giấy tờ của vé giảm giá
+   */
+  async checkInOrder(
+    bookingCode: string,
+    staffId: number,
+    dto: CheckInOrderDto,
+  ): Promise<ApiResponse<Ticket[]>> {
+    const { booking, count } = await this.dataSource.transaction(
+      async (manager) => {
+        // Bước 1: Khóa đơn trước rồi mới khóa vé, cùng thứ tự với luồng hủy suất và hoàn tiền
+        const lockedBooking = await manager.findOne(Booking, {
+          where: { bookingCode: bookingCode.trim() },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedBooking) {
+          throw new CustomException(
+            HttpStatus.NOT_FOUND,
+            'BOOKING_NOT_FOUND',
+            'Không tìm thấy đơn đặt vé với mã này',
+          );
+        }
+        await this.assertCheckInAllowed(
+          manager,
+          lockedBooking,
+          lockedBooking.showtimeId,
+          staffId,
+        );
+        const tickets = await manager.find(Ticket, {
+          where: { bookingId: lockedBooking.id },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        // Bước 2: Chỉ giữ vé được chọn và còn soát được
+        const { ticketIds } = dto;
+        if (ticketIds?.some((id) => !tickets.some((t) => t.id === id))) {
+          throw new CustomException(
+            HttpStatus.BAD_REQUEST,
+            'TICKET_NOT_IN_ORDER',
+            'Có vé không thuộc đơn này, vui lòng tra cứu lại',
+          );
+        }
+        const pending = tickets.filter(
+          (ticket) =>
+            this.isPending(ticket) &&
+            (!ticketIds || ticketIds.includes(ticket.id)),
+        );
+        if (pending.length === 0) {
+          throw new CustomException(
+            HttpStatus.CONFLICT,
+            'TICKET_ALREADY_CHECKED_IN',
+            'Các vé này đã được soát hoặc không còn hiệu lực',
+          );
+        }
+        const discounted = pending.filter(
+          (ticket) => ticket.audienceType !== EAudienceType.ADULT,
+        );
+        if (discounted.length > 0 && !dto.isIdChecked) {
+          throw new CustomException(
+            HttpStatus.CONFLICT,
+            'ID_CHECK_REQUIRED',
+            `Có ${discounted.length} vé học sinh, sinh viên hoặc trẻ em. Hãy kiểm tra giấy tờ của khách trước khi cho vào`,
+          );
+        }
+
+        // Bước 3: Đánh dấu cả nhóm bằng một lệnh
+        await manager.update(
+          Ticket,
+          { id: In(pending.map((ticket) => ticket.id)) },
+          {
+            isCheckedIn: true,
+            checkedInAt: new Date(),
+            status: ETicketStatus.USED,
+            checkedInByStaffId: staffId,
+          },
+        );
+        return { booking: lockedBooking, count: pending.length };
+      },
+    );
+
+    const tickets = await this.ticketRepository.find({
+      where: { bookingId: booking.id },
+      relations: this.getTicketDetailRelations(),
+      order: { id: 'ASC' },
+    });
+    if (booking.userId) {
+      const showtime = tickets[0]?.showtime;
+      this.eventEmitter.emit('notification.create', {
+        userId: booking.userId,
+        subject: 'Soát vé thành công',
+        content: `${count} vé của bạn cho phim "${showtime?.movie?.title}" tại ${showtime?.room?.name} đã được soát thành công. Chúc bạn xem phim vui vẻ!`,
+        type: ENotificationType.SYSTEM,
+        link: '/profile',
+      });
+    }
+    this.logger.log(
+      `Staff #${staffId} đã soát ${count} vé của đơn ${booking.bookingCode}`,
+    );
+    return new ApiResponse(true, `Đã soát ${count} vé`, tickets);
   }
 
   // ─── CUSTOMER & STAFF TICKET QUERIES (CHỐNG IDOR) ─────────────────────
@@ -573,7 +614,7 @@ export class TicketService {
     if (normalizedCode.toUpperCase().startsWith('BK')) {
       const booking = await this.bookingRepository.findOne({
         where: { bookingCode: normalizedCode },
-        relations: ['showtime', 'showtime.room'],
+        relations: ['showtime', 'showtime.room', 'user'],
       });
       if (!booking) {
         throw new CustomException(
@@ -592,8 +633,7 @@ export class TicketService {
 
       return new ApiResponse(true, 'Tra cứu đơn đặt vé thành công', {
         lookupType: 'BOOKING',
-        bookingCode: booking.bookingCode,
-        bookingStatus: booking.status,
+        ...(await this.describeOrder(booking)),
         tickets,
       });
     }
@@ -614,8 +654,7 @@ export class TicketService {
 
     return new ApiResponse(true, 'Tra cứu thông tin vé thành công', {
       lookupType: 'TICKET',
-      bookingCode: ticket.booking.bookingCode,
-      bookingStatus: ticket.booking.status,
+      ...(await this.describeOrder(ticket.booking)),
       tickets: [ticket],
     });
   }
@@ -655,9 +694,14 @@ export class TicketService {
     }
     return new ApiResponse(true, 'Tra cứu theo số điện thoại thành công', {
       lookupType: 'PHONE',
+      bookingId: null,
       bookingCode: '',
       bookingStatus: null,
       tickets: [],
+      pendingTicketCount: 0,
+      concessions: [],
+      concessionsDeliveredAt: null,
+      hasEmail: false,
       orders: bookings.map((booking) => ({
         bookingCode: booking.bookingCode,
         customerName: getBookingContact(booking)?.name ?? 'Khách',
@@ -855,6 +899,143 @@ export class TicketService {
   }
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
+
+  private isPending(ticket: Ticket): boolean {
+    return ticket.status === ETicketStatus.ACTIVE && !ticket.isCheckedIn;
+  }
+
+  /** Thông tin chung của đơn cho màn soát vé: bắp nước chưa giao và số vé còn lại. */
+  private async describeOrder(
+    booking: Booking,
+  ): Promise<
+    Pick<
+      ITicketLookupResponse,
+      | 'bookingId'
+      | 'bookingCode'
+      | 'bookingStatus'
+      | 'pendingTicketCount'
+      | 'concessions'
+      | 'concessionsDeliveredAt'
+      | 'hasEmail'
+    >
+  > {
+    const [pendingTicketCount, concessions] = await Promise.all([
+      this.ticketRepository.count({
+        where: {
+          bookingId: booking.id,
+          status: ETicketStatus.ACTIVE,
+          isCheckedIn: false,
+        },
+      }),
+      this.dataSource.getRepository(BookingConcession).find({
+        where: { bookingId: booking.id },
+        relations: ['product'],
+        order: { id: 'ASC' },
+      }),
+    ]);
+    return {
+      bookingId: booking.id,
+      bookingCode: booking.bookingCode,
+      bookingStatus: booking.status,
+      pendingTicketCount,
+      concessions: concessions.map((item) => ({
+        name: item.product?.name ?? 'Bắp nước',
+        quantity: item.quantity,
+      })),
+      concessionsDeliveredAt: booking.concessionsDeliveredAt,
+      hasEmail: getBookingContact(booking) !== null,
+    };
+  }
+
+  /**
+   * Điều kiện chung để soát vé: đơn đã trả tiền, suất đang trong khung giờ soát và đúng rạp của nhân viên.
+   *
+   * @param cinemaId Rạp nhân viên đang trực, nếu có chỉ định
+   */
+  private async assertCheckInAllowed(
+    manager: EntityManager,
+    booking: Booking | null,
+    showtimeId: number,
+    staffId: number,
+    cinemaId?: number,
+  ): Promise<void> {
+    if (booking?.status !== EBookingStatus.PAID) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'BOOKING_NOT_PAID',
+        'Đơn đặt vé chưa hoàn tất thanh toán hoặc đã bị hủy',
+      );
+    }
+    const showtime = await manager.findOne(Showtime, {
+      where: { id: showtimeId },
+      relations: ['room', 'room.cinema', 'movie'],
+    });
+    if (!showtime) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'SHOWTIME_NOT_FOUND',
+        'Không tìm thấy suất chiếu của vé này',
+      );
+    }
+    if (
+      showtime.status === EShowtimeStatus.CANCELLED ||
+      showtime.status === EShowtimeStatus.COMPLETED
+    ) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'SHOWTIME_NOT_VALID_FOR_CHECKIN',
+        'Suất chiếu của vé này đã kết thúc hoặc bị hủy',
+      );
+    }
+
+    // Khung giờ soát vé hợp lệ [publicStartTime - 60 phút, movieEndTime]
+    const nowMs = Date.now();
+    const startMs = new Date(showtime.publicStartTime).getTime();
+    const endMs = showtime.movieEndTime
+      ? new Date(showtime.movieEndTime).getTime()
+      : startMs + FALLBACK_SHOWTIME_DURATION_MS;
+    if (nowMs < startMs - CHECKIN_EARLY_MINUTES * 60 * 1000) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'CHECKIN_TOO_EARLY',
+        `Chưa đến giờ mở cửa soát vé (chỉ mở trước giờ chiếu ${CHECKIN_EARLY_MINUTES} phút)`,
+      );
+    }
+    if (nowMs > endMs) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'CHECKIN_EXPIRED',
+        'Suất chiếu của vé này đã kết thúc, không thể soát vé',
+      );
+    }
+
+    if (cinemaId && showtime.room?.cinemaId !== cinemaId) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'TICKET_WRONG_CINEMA',
+        `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không khớp rạp hiện tại`,
+      );
+    }
+    // Nhân viên chỉ soát vé của rạp được phân công; quản trị viên soát được mọi rạp
+    const operator = await manager.findOne(User, { where: { id: staffId } });
+    if (operator?.role !== EUserRole.STAFF) {
+      return;
+    }
+    if (!operator.cinemaId) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'STAFF_CINEMA_NOT_ASSIGNED',
+        'Tài khoản chưa được phân công rạp, vui lòng liên hệ quản lý',
+      );
+    }
+    if (showtime.room?.cinemaId !== operator.cinemaId) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'TICKET_WRONG_CINEMA',
+        `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không thuộc rạp bạn phụ trách`,
+      );
+    }
+  }
 
   private assertCanAccessBooking(
     booking: Booking,

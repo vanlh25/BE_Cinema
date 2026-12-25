@@ -24,6 +24,7 @@ import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
 import {
+  CheckInOrderDto,
   CheckInTicketDto,
   GetCheckInHistoryQueryDto,
 } from './dto/ticket-checkin.dto';
@@ -135,6 +136,18 @@ export class TicketController {
     @Query() query: GetCheckInHistoryQueryDto,
   ): Promise<ApiResponse<ICheckInHistoryResponse>> {
     return this.ticketService.getCheckInHistory(query, req.user);
+  }
+
+  @Post('orders/:bookingCode/checkin')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @HttpCode(HttpStatus.OK)
+  async checkInOrder(
+    @Req() req: IAuthenticatedRequest,
+    @Param('bookingCode') bookingCode: string,
+    @Body() dto: CheckInOrderDto,
+  ): Promise<ApiResponse<Ticket[]>> {
+    return this.ticketService.checkInOrder(bookingCode, req.user.id, dto);
   }
 
   @Post(':qrCode/checkin')

@@ -347,4 +347,69 @@ describe('TicketService (Online Check-in & IDOR)', () => {
       expect(txManagerMock.save).not.toHaveBeenCalled();
     });
   });
+
+  describe('soát cả đơn một lần', () => {
+    const update = jest.fn();
+    let tickets: Array<{ id: number; status: ETicketStatus; isCheckedIn: boolean; audienceType: EAudienceType }>;
+    const ticket = (id: number, change: object = {}) => ({
+      id, status: ETicketStatus.ACTIVE, isCheckedIn: false, audienceType: EAudienceType.ADULT, ...change,
+    });
+    const setup = (booking: object = {}, operator: object = {}) => {
+      txManagerMock.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(
+          entity === Booking
+            ? { id: 1, bookingCode: 'BK-1', showtimeId: 3, status: EBookingStatus.PAID, ...booking }
+            : entity === User
+              ? { id: 7, role: EUserRole.STAFF, cinemaId: 5, ...operator }
+              : {
+                  status: EShowtimeStatus.SCHEDULED,
+                  publicStartTime: new Date(Date.now() + 10 * 60 * 1000),
+                  movieEndTime: new Date(Date.now() + 120 * 60 * 1000),
+                  room: { cinemaId: 5 },
+                },
+        ),
+      );
+      txManagerMock.find.mockImplementation(() => Promise.resolve(tickets));
+      Object.assign(txManagerMock, { update });
+      ticketRepoMock.find.mockResolvedValue([]);
+    };
+    const checkedIds = () => (update.mock.calls[0] as [unknown, { id: { value: number[] } }])[1].id.value;
+
+    beforeEach(() => {
+      update.mockReset();
+      tickets = [ticket(1), ticket(2), ticket(3, { status: ETicketStatus.USED, isCheckedIn: true })];
+      setup();
+    });
+
+    it('chỉ đánh dấu các vé còn lại', async () => {
+      await service.checkInOrder('BK-1', 7, {});
+      expect(checkedIds()).toEqual([1, 2]);
+    });
+
+    it('soát được riêng vé của người đã tới', async () => {
+      await service.checkInOrder('BK-1', 7, { ticketIds: [2] });
+      expect(checkedIds()).toEqual([2]);
+    });
+
+    it('có vé giảm giá thì phải xác nhận đã xem giấy tờ', async () => {
+      tickets[1].audienceType = EAudienceType.STUDENT;
+      await expect(service.checkInOrder('BK-1', 7, {})).rejects.toMatchObject({
+        response: { error: { code: 'ID_CHECK_REQUIRED' } },
+      });
+      expect(update).not.toHaveBeenCalled();
+      await service.checkInOrder('BK-1', 7, { isIdChecked: true });
+      expect(checkedIds()).toEqual([1, 2]);
+    });
+
+    it.each([
+      ['TICKET_ALREADY_CHECKED_IN', {}, {}, { ticketIds: [3] }],
+      ['TICKET_NOT_IN_ORDER', {}, {}, { ticketIds: [1, 99] }],
+      ['BOOKING_NOT_PAID', { status: EBookingStatus.CANCELLED }, {}, {}],
+      ['TICKET_WRONG_CINEMA', {}, { cinemaId: 6 }, {}],
+    ])('từ chối %s và không đánh dấu vé nào', async (code, booking, operator, dto) => {
+      setup(booking, operator);
+      await expect(service.checkInOrder('BK-1', 7, dto)).rejects.toMatchObject({ response: { error: { code } } });
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
 });
