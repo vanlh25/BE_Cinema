@@ -27,39 +27,20 @@ import {
   GUEST_REQUESTS_PER_DAY,
   DAY_SECONDS,
   DEFAULT_AI_MODEL,
+  MAX_HISTORY_ITEMS,
   MAX_SHOWTIMES_PER_SUGGESTION,
   MAX_SUGGESTIONS,
   MINUTE_SECONDS,
   USER_REQUESTS_PER_DAY,
   USER_REQUESTS_PER_MINUTE,
 } from './ai-advisor.constants';
-import { ChatRequestDto, EChatRole } from './dto/chat.dto';
-
-export interface ISuggestedShowtime {
-  showtimeId: number;
-  startTime: string;
-  cinemaName: string;
-  format: string;
-}
-
-export interface ISuggestedMovie {
-  movieId: number;
-  title: string;
-  posterUrl: string | null;
-  reason: string;
-  showtimes: ISuggestedShowtime[];
-}
-
-// Người hỏi: có userId khi đã đăng nhập, khách vãng lai chỉ có IP
-export interface IAdvisorCaller {
-  userId?: number;
-  ip: string;
-}
-
-export interface IAdvisorReply {
-  reply: string;
-  suggestions: ISuggestedMovie[];
-}
+import {
+  IAdvisorCaller,
+  IAdvisorReply,
+  ISuggestedMovie,
+} from './ai-advisor.types';
+import { ChatHistoryService } from './chat-history.service';
+import { ChatHistoryItemDto, ChatRequestDto, EChatRole } from './dto/chat.dto';
 
 @Injectable()
 export class AiAdvisorService {
@@ -70,6 +51,7 @@ export class AiAdvisorService {
     private readonly catalogService: AdvisorCatalogService,
     private readonly redisService: RedisService,
     private readonly config: ConfigService,
+    private readonly chatHistory: ChatHistoryService,
   ) {}
 
   /**
@@ -95,13 +77,39 @@ export class AiAdvisorService {
 
     // Bước 3: Nạp phim và suất chiếu thật rồi gọi model
     const catalog = await this.catalogService.getCatalog();
-    const answer = await this.askModel(this.gemini, catalog, dto);
+    // Đã đăng nhập thì dùng hội thoại lưu ở máy chủ, không tin phần trình duyệt gửi lên
+    const history =
+      caller.userId === undefined
+        ? (dto.history ?? [])
+        : await this.chatHistory.getRecentTurns(
+            caller.userId,
+            MAX_HISTORY_ITEMS,
+          );
+    const answer = await this.askModel(
+      this.gemini,
+      catalog,
+      dto.message,
+      history,
+    );
 
     // Bước 4: Đối chiếu lại mọi ID, thông tin trên thẻ lấy từ cơ sở dữ liệu
-    return new ApiResponse(true, 'Trợ lý đã trả lời', {
+    const result: IAdvisorReply = {
       reply: answer.reply.trim(),
       suggestions: this.resolveSuggestions(catalog, answer),
-    });
+    };
+
+    // Bước 5: Lưu lượt hỏi đáp; lưu lỗi thì khách vẫn nhận được câu trả lời
+    if (caller.userId !== undefined) {
+      try {
+        await this.chatHistory.saveTurn(caller.userId, dto.message, result);
+      } catch (error) {
+        this.logger.error(
+          `Không lưu được lượt chat của user #${caller.userId}`,
+          error instanceof Error ? error.stack : undefined,
+        );
+      }
+    }
+    return new ApiResponse(true, 'Trợ lý đã trả lời', result);
   }
 
   private async assertQuota({ userId, ip }: IAdvisorCaller): Promise<void> {
@@ -139,11 +147,11 @@ export class AiAdvisorService {
   private async askModel(
     client: GoogleGenAI,
     catalog: IAdvisorCatalog,
-    dto: ChatRequestDto,
+    message: string,
+    history: ChatHistoryItemDto[],
   ): Promise<IAdvisorAnswer> {
     const model =
       this.config.get<string>(ENV_VARS.AI_MODEL)?.trim() || DEFAULT_AI_MODEL;
-    const history = dto.history ?? [];
     // Hội thoại gửi lên model phải bắt đầu bằng lượt của khách
     const firstUserIndex = history.findIndex(
       (item) => item.role === EChatRole.USER,
@@ -164,7 +172,7 @@ export class AiAdvisorService {
             role: 'user',
             parts: [
               {
-                text: `(${describeNow(new Date())})\n${dto.message}`,
+                text: `(${describeNow(new Date())})\n${message}`,
               },
             ],
           },

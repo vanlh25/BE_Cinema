@@ -7,6 +7,8 @@ import {
   IAdvisorCatalog,
 } from './advisor-catalog.service';
 import { AiAdvisorService } from './ai-advisor.service';
+import { ChatHistoryService } from './chat-history.service';
+import { EChatRole } from './dto/chat.dto';
 
 const inOneHour = new Date(Date.now() + 3_600_000).toISOString();
 const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
@@ -65,13 +67,18 @@ function setup(response: object | Error, count = 1, hasKey = true) {
   const redis = {
     incrementWithTtl: () => Promise.resolve(count),
   } as unknown as RedisService;
+  const chatHistory = {
+    getRecentTurns: jest.fn().mockResolvedValue([]),
+    saveTurn: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new AiAdvisorService(
     hasKey ? client : null,
     { getCatalog: () => Promise.resolve(catalog) } as AdvisorCatalogService,
     redis,
     { get: () => undefined } as unknown as ConfigService,
+    chatHistory as unknown as ChatHistoryService,
   );
-  return { service, generate, redis };
+  return { service, generate, redis, chatHistory };
 }
 
 const answer = (body: object) => ({
@@ -164,5 +171,40 @@ describe('AiAdvisorService', () => {
       overQuota.service.chat(member, { message: 'x' }),
     ).rejects.toMatchObject({ status: 429 });
     expect(overQuota.generate).not.toHaveBeenCalled();
+  });
+
+  it('uses the saved chat of a member, not the one sent by the browser', async () => {
+    const { service, generate, chatHistory } = setup(
+      answer({ reply: 'Chào bạn', suggestions: [] }),
+    );
+    chatHistory.getRecentTurns.mockResolvedValue([
+      { role: EChatRole.USER, content: 'câu đã lưu' },
+    ]);
+
+    await service.chat(member, {
+      message: 'câu mới',
+      history: [{ role: EChatRole.USER, content: 'câu giả mạo' }],
+    });
+
+    const sent = JSON.stringify(generate.mock.calls);
+    expect(sent).toContain('câu đã lưu');
+    expect(sent).not.toContain('câu giả mạo');
+    expect(chatHistory.saveTurn).toHaveBeenCalledWith(
+      7,
+      'câu mới',
+      expect.objectContaining({ reply: 'Chào bạn' }),
+    );
+  });
+
+  it('never stores guest chats and still answers when saving fails', async () => {
+    const guest = setup(answer({ reply: 'ok', suggestions: [] }));
+    await guest.service.chat({ ip: '10.0.0.5' }, { message: 'x' });
+    expect(guest.chatHistory.saveTurn).not.toHaveBeenCalled();
+
+    const broken = setup(answer({ reply: 'ok', suggestions: [] }));
+    broken.chatHistory.saveTurn.mockRejectedValue(new Error('db down'));
+    await expect(
+      broken.service.chat(member, { message: 'x' }),
+    ).resolves.toMatchObject({ data: { reply: 'ok' } });
   });
 });
