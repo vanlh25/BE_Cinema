@@ -39,6 +39,9 @@ describe('AuthService', () => {
     setOtp: jest.Mock;
     setOtpCooldown: jest.Mock;
     deleteOtp: jest.Mock;
+    get: jest.Mock;
+    del: jest.Mock;
+    incrementWithTtl: jest.Mock;
   };
   let mailServiceMock: { sendOtpEmail: jest.Mock };
   let eventEmitterMock: { emit: jest.Mock };
@@ -78,6 +81,9 @@ describe('AuthService', () => {
       setOtp: jest.fn().mockResolvedValue(undefined),
       setOtpCooldown: jest.fn().mockResolvedValue(undefined),
       deleteOtp: jest.fn().mockResolvedValue(undefined),
+      get: jest.fn().mockResolvedValue(null),
+      del: jest.fn().mockResolvedValue(undefined),
+      incrementWithTtl: jest.fn().mockResolvedValue(1),
     };
 
     mailServiceMock = { sendOtpEmail: jest.fn().mockResolvedValue(undefined) };
@@ -123,10 +129,13 @@ describe('AuthService', () => {
       );
 
       try {
-        await service.login({
-          email: 'BLOCKED@example.com',
-          password: 'secret123',
-        });
+        await service.login(
+          {
+            email: 'BLOCKED@example.com',
+            password: 'secret123',
+          },
+          '1.1.1.1',
+        );
         fail('Kỳ vọng phải chặn tài khoản BLOCKED');
       } catch (error) {
         expect(error).toBeInstanceOf(CustomException);
@@ -153,10 +162,13 @@ describe('AuthService', () => {
         }),
       );
 
-      const session = await service.login({
-        email: '  User@Example.com ',
-        password: 'secret123',
-      });
+      const session = await service.login(
+        {
+          email: '  User@Example.com ',
+          password: 'secret123',
+        },
+        '1.1.1.1',
+      );
 
       expect(session.response.success).toBe(true);
       expect(session.response.data?.accessToken).toBe('access-token-1');
@@ -271,6 +283,67 @@ describe('AuthService', () => {
 
       expect(redisServiceMock.setOtp).not.toHaveBeenCalled();
       expect(mailServiceMock.sendOtpEmail).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['email chưa có tài khoản', null, 0],
+      ['tài khoản bị khóa', { id: 1, status: EUserStatus.BLOCKED }, 0],
+      ['tài khoản thật', { id: 1, status: EUserStatus.ACTIVE }, 1],
+    ])(
+      'quên mật khẩu trả lời giống nhau với %s',
+      async (_label, user, sentCount) => {
+        userRepoMock.findOne.mockResolvedValue(user);
+
+        const result = await service.sendOtp({
+          email: 'a@b.com',
+          purpose: EOtpPurpose.FORGOT_PASSWORD,
+        });
+
+        expect(result.message).toBe(
+          'Nếu email đã có tài khoản, mã xác nhận sẽ được gửi tới hộp thư',
+        );
+        // Mã luôn được lưu nên bước nhập mã sau đó cũng báo lỗi như nhau
+        expect(redisServiceMock.setOtp).toHaveBeenCalledTimes(1);
+        expect(redisServiceMock.setOtpCooldown).toHaveBeenCalledTimes(1);
+        expect(mailServiceMock.sendOtpEmail).toHaveBeenCalledTimes(sentCount);
+      },
+    );
+
+    it('không cấp quá 5 mã mỗi giờ cho một email', async () => {
+      redisServiceMock.incrementWithTtl.mockResolvedValue(6);
+      await expect(
+        service.sendOtp({
+          email: 'a@b.com',
+          purpose: EOtpPurpose.FORGOT_PASSWORD,
+        }),
+      ).rejects.toMatchObject({ response: { error: { code: 'OTP_LIMIT' } } });
+      expect(redisServiceMock.setOtp).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('giới hạn nhập sai mật khẩu', () => {
+    const attempt = () =>
+      service.login({ email: 'A@b.com', password: 'wrong' }, '1.1.1.1');
+
+    it('đếm lần sai theo email và IP, kể cả email không tồn tại', async () => {
+      userRepoMock.createQueryBuilder.mockReturnValue(
+        buildSelectQueryBuilder(null),
+      );
+      await expect(attempt()).rejects.toMatchObject({
+        response: { error: { code: 'AUTH_FAILED' } },
+      });
+      expect(redisServiceMock.incrementWithTtl).toHaveBeenCalledWith(
+        'auth:login_failures:a@b.com:1.1.1.1',
+        900,
+      );
+    });
+
+    it('chặn trước khi so mật khẩu khi đã sai 10 lần', async () => {
+      redisServiceMock.get.mockResolvedValue('10');
+      await expect(attempt()).rejects.toMatchObject({
+        response: { error: { code: 'LOGIN_LOCKED' } },
+      });
+      expect(userRepoMock.createQueryBuilder).not.toHaveBeenCalled();
     });
   });
 });
