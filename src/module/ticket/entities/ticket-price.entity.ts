@@ -1,4 +1,10 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, Unique } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  Unique,
+} from 'typeorm';
 import { ERoomType } from '../../cinema/enums/cinema.enum';
 import { EDayType } from '../enums/ticket.enum';
 import { Ticket } from './ticket.entity';
@@ -17,7 +23,6 @@ export class TicketPrice {
 
   @Column()
   price: number;
-
 
   @OneToMany(() => Ticket, (ticket) => ticket.ticketPrice)
   tickets: Ticket[];

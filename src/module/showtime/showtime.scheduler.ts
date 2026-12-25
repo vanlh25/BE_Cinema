@@ -126,7 +126,9 @@ export class ShowtimeSchedulerService {
           })
           .getRawMany<IRawMovieIdRow>();
 
-        const movieIdsToActivate = startedRows.map((row) => Number(row.movieId));
+        const movieIdsToActivate = startedRows.map((row) =>
+          Number(row.movieId),
+        );
         if (movieIdsToActivate.length > 0) {
           await this.movieRepository.update(
             { id: In(movieIdsToActivate) },
@@ -234,7 +236,8 @@ export class ShowtimeSchedulerService {
         const movieIdsToStop = statsRows
           .filter(
             (row) =>
-              Number(row.totalCount) > 0 && (Number(row.pendingCount) || 0) === 0,
+              Number(row.totalCount) > 0 &&
+              (Number(row.pendingCount) || 0) === 0,
           )
           .map((row) => Number(row.movieId));
 

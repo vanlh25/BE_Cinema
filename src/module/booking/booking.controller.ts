@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { limitByClient } from '../../core/security/throttler/client-limit';
 import type { Response } from 'express';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
@@ -77,7 +78,7 @@ export class BookingController {
 
   @Post('hold-seats')
   @UseGuards(BookingActorGuard)
-  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Throttle({ default: { limit: limitByClient(15, 60), ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async holdSeats(
     @Req() req: IBookingActorRequest,
@@ -104,7 +105,7 @@ export class BookingController {
 
   @Post()
   @UseGuards(BookingActorGuard)
-  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Throttle({ default: { limit: limitByClient(15, 60), ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   async createBooking(
     @CurrentActor() actor: BookingActor,
@@ -130,7 +131,7 @@ export class BookingController {
 
   @Post('quote')
   @UseGuards(BookingActorGuard)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: limitByClient(60, 120), ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async quoteBooking(
     @CurrentActor() actor: BookingActor,
@@ -151,7 +152,7 @@ export class BookingController {
   }
 
   @Post('staff/quote')
-  // Nhiều quầy dùng chung một mạng và tính lại tiền sau mỗi lần chọn món
+  // Quầy tính lại tiền sau mỗi lần chọn món
   @Throttle({ default: { limit: 240, ttl: 60000 } })
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)

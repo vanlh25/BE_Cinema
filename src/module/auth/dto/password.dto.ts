@@ -3,11 +3,11 @@ import {
   IsNotEmpty,
   IsString,
   Length,
-  MinLength,
   registerDecorator,
   ValidationArguments,
   ValidationOptions,
 } from 'class-validator';
+import { IsNewPassword } from './new-password.decorator';
 
 /**
  * Custom validator so sánh giá trị trường hiện tại khớp với một trường khác trong cùng DTO.
@@ -41,8 +41,7 @@ export class ResetPasswordDto {
   otp: string;
 
   @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu mới' })
-  @IsString({ message: 'Mật khẩu mới phải là chuỗi ký tự' })
-  @MinLength(6, { message: 'Mật khẩu mới tối thiểu 6 ký tự' })
+  @IsNewPassword()
   newPassword: string;
 
   @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu xác nhận' })
@@ -57,8 +56,7 @@ export class ChangePasswordDto {
   oldPassword: string;
 
   @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu mới' })
-  @IsString({ message: 'Mật khẩu mới phải là chuỗi ký tự' })
-  @MinLength(6, { message: 'Mật khẩu mới tối thiểu 6 ký tự' })
+  @IsNewPassword()
   newPassword: string;
 
   @IsNotEmpty({ message: 'Vui lòng nhập xác nhận mật khẩu mới' })

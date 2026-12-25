@@ -53,6 +53,16 @@ const UNUSABLE_PASSWORD_BYTES = 32;
 const OTP_TTL_SECONDS = 10 * 60;
 const OTP_COOLDOWN_SECONDS = 60;
 const OTP_MAX_ATTEMPTS = 5;
+// Mỗi mã được thử 5 lần, nên phải giới hạn cả số mã để không dò dần ra được
+const OTP_MAX_CODES_PER_HOUR = 5;
+const OTP_CODE_WINDOW_SECONDS = 60 * 60;
+const LOGIN_MAX_FAILURES = 10;
+const LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60;
+// Chuỗi băm của một mật khẩu ngẫu nhiên, dùng để email không tồn tại cũng tốn thời gian so khớp như thật
+const UNKNOWN_USER_HASH = bcrypt.hashSync(
+  randomBytes(UNUSABLE_PASSWORD_BYTES).toString('base64url'),
+  BCRYPT_SALT_ROUNDS,
+);
 const DEFAULT_ACCESS_TTL_SECONDS = 15 * 60;
 const DEFAULT_REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -107,13 +117,25 @@ export class AuthService {
    * Đăng nhập tài khoản, kiểm tra trạng thái khóa và cấp cặp Access + Refresh Token.
    *
    * @param loginDto Email và mật khẩu đăng nhập
+   * @param ip Địa chỉ người gọi, dùng để đếm số lần nhập sai
    * @returns Phản hồi chứa accessToken/user cùng refreshToken để controller gắn vào HttpOnly Cookie
    * @throws CustomException (401) Khi sai email hoặc mật khẩu
    * @throws CustomException (403) Khi tài khoản đã bị khóa
+   * @throws CustomException (429) Khi nhập sai quá nhiều lần
    */
-  async login(loginDto: LoginDto): Promise<IAuthSessionResult> {
+  async login(loginDto: LoginDto, ip: string): Promise<IAuthSessionResult> {
     // Bước 1: Chuẩn hóa email về chữ thường tránh lỗi phân biệt hoa/thường trên PostgreSQL
     const normalizedEmail = this.normalizeEmail(loginDto.email);
+
+    // SECURITY: đếm theo cặp email và IP để kẻ xấu không khóa được tài khoản của người khác từ máy của mình
+    const failureKey = `auth:login_failures:${normalizedEmail}:${ip}`;
+    if (Number(await this.redisService.get(failureKey)) >= LOGIN_MAX_FAILURES) {
+      throw new CustomException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'LOGIN_LOCKED',
+        'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 15 phút hoặc đặt lại mật khẩu.',
+      );
+    }
 
     // Bước 2: Đọc thông tin người dùng kèm password và tokenVersion đang ẩn mặc định
     const user = await this.userRepository
@@ -133,13 +155,23 @@ export class AuthService {
       .where('user.email = :email', { email: normalizedEmail })
       .getOne();
 
-    if (!user || !(await bcrypt.compare(loginDto.password, user.password))) {
+    const isPasswordValid = await bcrypt.compare(
+      loginDto.password,
+      user?.password ?? UNKNOWN_USER_HASH,
+    );
+    if (!user || !isPasswordValid) {
+      await this.redisService.incrementWithTtl(
+        failureKey,
+        LOGIN_FAILURE_WINDOW_SECONDS,
+      );
       throw new CustomException(
         HttpStatus.UNAUTHORIZED,
         'AUTH_FAILED',
         'Tài khoản hoặc mật khẩu không đúng',
       );
     }
+
+    await this.redisService.del(failureKey);
 
     // Bước 3: Chặn tài khoản đã bị quản trị viên khóa ngay tại cổng đăng nhập
     if (user.status === EUserStatus.BLOCKED) {
@@ -364,6 +396,18 @@ export class AuthService {
       );
     }
 
+    const codesInHour = await this.redisService.incrementWithTtl(
+      `auth:otp_codes:${dto.purpose}:${normalizedEmail}`,
+      OTP_CODE_WINDOW_SECONDS,
+    );
+    if (codesInHour > OTP_MAX_CODES_PER_HOUR) {
+      throw new CustomException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'OTP_LIMIT',
+        'Bạn đã yêu cầu quá nhiều mã. Hãy thử lại sau 1 giờ.',
+      );
+    }
+
     // Bước 2: Kiểm tra điều kiện email TRƯỚC khi ghi đè OTP lên Redis để tránh kẻ xấu phá mã người khác
     const existingUser = await this.userRepository.findOne({
       where: { email: normalizedEmail },
@@ -378,24 +422,14 @@ export class AuthService {
     }
 
     if (dto.purpose === EOtpPurpose.FORGOT_PASSWORD) {
-      if (!existingUser) {
-        throw new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'USER_NOT_FOUND',
-          'Email không tồn tại trong hệ thống',
-        );
-      }
-      if (existingUser.status === EUserStatus.BLOCKED) {
-        throw new CustomException(
-          HttpStatus.FORBIDDEN,
-          'ACCOUNT_BLOCKED',
-          'Tài khoản đã bị khóa, không thể đặt lại mật khẩu',
-        );
-      }
+      return this.sendResetOtp(
+        normalizedEmail,
+        existingUser?.status === EUserStatus.ACTIVE,
+      );
     }
 
     // Bước 3: Sinh mã 6 chữ số an toàn mật mã, lưu Redis theo từng mục đích và gửi email
-    const generatedOtp = String(randomInt(100000, 1000000));
+    const generatedOtp = this.generateOtp();
     await this.redisService.setOtp(
       dto.purpose,
       normalizedEmail,
@@ -403,21 +437,12 @@ export class AuthService {
       OTP_TTL_SECONDS,
     );
 
-    const subject =
-      dto.purpose === EOtpPurpose.REGISTER
-        ? 'Mã OTP đăng ký tài khoản - Cinema Booking'
-        : 'Mã OTP đặt lại mật khẩu - Cinema Booking';
-    const title =
-      dto.purpose === EOtpPurpose.REGISTER
-        ? 'Xác thực đăng ký tài khoản'
-        : 'Xác thực đặt lại mật khẩu';
-
     try {
       await this.mailService.sendOtpEmail(
         normalizedEmail,
         generatedOtp,
-        subject,
-        title,
+        'Mã OTP đăng ký tài khoản - Cinema Booking',
+        'Xác thực đăng ký tài khoản',
         OTP_TTL_SECONDS / 60,
       );
       await this.redisService.setOtpCooldown(
@@ -440,6 +465,58 @@ export class AuthService {
     }
 
     return new ApiResponse(true, 'Gửi OTP thành công', null);
+  }
+
+  /**
+   * Cấp mã đặt lại mật khẩu mà không để lộ email có tài khoản hay không.
+   *
+   * SECURITY: email lạ hoặc bị khóa vẫn được lưu một mã không gửi đi, nên câu trả lời, thời gian chờ
+   * và cả lỗi nhập sai mã ở bước sau đều giống hệt tài khoản thật.
+   */
+  private async sendResetOtp(
+    normalizedEmail: string,
+    canReset: boolean,
+  ): Promise<ApiResponse<null>> {
+    const otp = this.generateOtp();
+    await this.redisService.setOtp(
+      EOtpPurpose.FORGOT_PASSWORD,
+      normalizedEmail,
+      otp,
+      OTP_TTL_SECONDS,
+    );
+    await this.redisService.setOtpCooldown(
+      EOtpPurpose.FORGOT_PASSWORD,
+      normalizedEmail,
+      OTP_COOLDOWN_SECONDS,
+    );
+
+    if (canReset) {
+      // Không chờ gửi xong vì thời gian gửi email sẽ cho biết tài khoản có thật
+      void this.mailService
+        .sendOtpEmail(
+          normalizedEmail,
+          otp,
+          'Mã OTP đặt lại mật khẩu - Cinema Booking',
+          'Xác thực đặt lại mật khẩu',
+          OTP_TTL_SECONDS / 60,
+        )
+        .catch((error: unknown) =>
+          this.logger.error(
+            'Gửi email đặt lại mật khẩu thất bại',
+            error instanceof Error ? error.stack : undefined,
+          ),
+        );
+    }
+
+    return new ApiResponse(
+      true,
+      'Nếu email đã có tài khoản, mã xác nhận sẽ được gửi tới hộp thư',
+      null,
+    );
+  }
+
+  private generateOtp(): string {
+    return String(randomInt(100000, 1000000));
   }
 
   /**

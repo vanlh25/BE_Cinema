@@ -24,7 +24,16 @@ const QUERY_TIMEOUT_MS = 8000;
 const SERVER_IP = '127.0.0.1';
 // Các mã chắc chắn chưa trừ tiền. Mã 07 (đã trừ tiền, bị nghi ngờ) và 99 cố ý không nằm ở đây
 const VNPAY_FAILED_CODES: ReadonlySet<string> = new Set([
-  '09', '10', '11', '12', '13', '24', '51', '65', '75', '79',
+  '09',
+  '10',
+  '11',
+  '12',
+  '13',
+  '24',
+  '51',
+  '65',
+  '75',
+  '79',
 ]);
 // Thứ tự ghép chuỗi ký của phản hồi tra cứu theo tài liệu VNPay
 const VNPAY_QUERY_RESPONSE_FIELDS = [
@@ -113,7 +122,9 @@ export class VnpayService {
     const vnpUrl = this.getRequiredEnv(ENV_VARS.VNP_URL);
     const returnUrl = this.getRequiredEnv(ENV_VARS.VNP_RETURN_URL);
 
-    const maxExpireAt = new Date(createdAt.getTime() + VNPAY_EXPIRE_MINUTES * 60 * 1000);
+    const maxExpireAt = new Date(
+      createdAt.getTime() + VNPAY_EXPIRE_MINUTES * 60 * 1000,
+    );
     // Link không được sống lâu hơn đơn, tránh khách trả tiền cho đơn đã bị hủy
     const expireAt =
       bookingExpiresAt && bookingExpiresAt < maxExpireAt
@@ -193,7 +204,10 @@ export class VnpayService {
         }),
         signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
       });
-      const data = (await response.json()) as Record<string, string | undefined>;
+      const data = (await response.json()) as Record<
+        string,
+        string | undefined
+      >;
 
       // SECURITY: chỉ tin câu trả lời có chữ ký đúng và thuộc đúng giao dịch đang hỏi
       const expectedHash = this.signPipeJoined(

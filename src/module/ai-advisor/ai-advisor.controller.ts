@@ -10,6 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { limitByClient } from '../../core/security/throttler/client-limit';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { OptionalJwtAuthGuard } from '../../core/security/jwt/optional-jwt-auth.guard';
@@ -55,7 +56,7 @@ export class AiAdvisorController {
   // Khách vãng lai cũng hỏi được, giới hạn lượt theo người hỏi nằm trong service
   @Post('chat')
   @UseGuards(OptionalJwtAuthGuard)
-  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Throttle({ default: { limit: limitByClient(15, 30), ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async chat(
     @Req() req: IOptionalAuthenticatedRequest,

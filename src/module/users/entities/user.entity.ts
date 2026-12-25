@@ -1,4 +1,13 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  ManyToOne,
+  JoinColumn,
+  CreateDateColumn,
+  Index,
+} from 'typeorm';
 import { EUserRole, EUserStatus } from '../enums/user.enum';
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
@@ -30,7 +39,13 @@ export class User {
   password: string;
 
   // Mã tài khoản Google đã liên kết, trống khi khách chỉ dùng mật khẩu
-  @Column({ type: 'varchar', length: 64, nullable: true, unique: true, select: false })
+  @Column({
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+    unique: true,
+    select: false,
+  })
   googleId: string | null;
 
   @Index()
@@ -45,6 +60,7 @@ export class User {
   loyaltyPoints: number;
 
   // Rạp nhân viên được phân công soát vé; chỉ có ý nghĩa với vai trò STAFF
+  @Index('IDX_users_cinemaId')
   @Column({ type: 'int', nullable: true })
   cinemaId: number | null;
 

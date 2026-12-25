@@ -29,6 +29,8 @@ interface IPostgresDriverError {
 const PG_ERROR_UNIQUE_VIOLATION = '23505';
 const PG_ERROR_FOREIGN_KEY_VIOLATION = '23503';
 const PG_ERROR_INVALID_TEXT_REPRESENTATION = '22P02';
+// NestJS tự thêm đường dẫn như "guest." hay "concessions.0." trước thông báo của trường lồng nhau
+const NESTED_FIELD_PREFIX = /^(?:\w+\.)+(?=\S)/;
 
 /**
  * Bộ lọc ngoại lệ toàn cục chuẩn hóa mọi lỗi HTTP và lỗi PostgreSQL/hệ thống
@@ -60,10 +62,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
         return;
       }
 
-      const message = this.extractHttpMessage(exceptionResponse, exception.message);
+      const message = this.extractHttpMessage(
+        exceptionResponse,
+        exception.message,
+      );
       const code = this.mapStatusToErrorCode(status);
 
-      if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      if (status >= Number(HttpStatus.INTERNAL_SERVER_ERROR)) {
         this.logger.error(
           `HTTP ${status} tại ${request.method} ${request.url}: ${message}`,
           exception.stack,
@@ -79,7 +84,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // Bước 2: Chuyển đổi lỗi truy vấn PostgreSQL phổ biến sang mã HTTP thân thiện, tránh lộ schema DB
     if (exception instanceof QueryFailedError) {
-      const driverError = exception.driverError as IPostgresDriverError | undefined;
+      const driverError = exception.driverError as
+        IPostgresDriverError | undefined;
       const pgCode = driverError?.code;
 
       this.logger.error(
@@ -103,7 +109,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           success: false,
           error: {
             code: 'RESOURCE_IN_USE',
-            message: 'Dữ liệu đang được sử dụng bởi bản ghi khác, không thể thực hiện thao tác',
+            message:
+              'Dữ liệu đang được sử dụng bởi bản ghi khác, không thể thực hiện thao tác',
           },
         });
         return;
@@ -159,7 +166,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (typeof responseBody === 'object' && responseBody !== null) {
       const errorObj = responseBody as IHttpErrorObject;
       if (Array.isArray(errorObj.message) && errorObj.message.length > 0) {
-        return errorObj.message[0];
+        return errorObj.message[0].replace(NESTED_FIELD_PREFIX, '');
       }
       if (typeof errorObj.message === 'string' && errorObj.message.length > 0) {
         return errorObj.message;
@@ -169,7 +176,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
   }
 
   private mapStatusToErrorCode(status: number): string {
-    switch (status) {
+    switch (status as HttpStatus) {
       case HttpStatus.BAD_REQUEST:
         return 'VALIDATION_ERROR';
       case HttpStatus.UNAUTHORIZED:

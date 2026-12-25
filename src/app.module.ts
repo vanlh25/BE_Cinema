@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
+import { limitByClient } from './core/security/throttler/client-limit';
 import { CustomThrottlerGuard } from './core/security/throttler/custom-throttler.guard';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -39,11 +40,11 @@ import { StatisticsModule } from './module/statistics/statistics.module';
   imports: [
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
-    // Giới hạn tốc độ mặc định phù hợp Web SPA (60 req/phút); các API nhạy cảm gắn @Throttle riêng chặt hơn
+    // Mức chung cho mọi API, các API nhạy cảm gắn @Throttle riêng chặt hơn
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 60,
+        limit: limitByClient(200, 600),
       },
     ]),
 

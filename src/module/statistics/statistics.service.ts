@@ -121,7 +121,11 @@ export class StatisticsService {
       const startDate = typeof query === 'string' ? undefined : query.startDate;
       const endDate = typeof query === 'string' ? undefined : query.endDate;
 
-      if (startDate && endDate && endDate.slice(0, 10) < startDate.slice(0, 10)) {
+      if (
+        startDate &&
+        endDate &&
+        endDate.slice(0, 10) < startDate.slice(0, 10)
+      ) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'INVALID_DATE_RANGE',

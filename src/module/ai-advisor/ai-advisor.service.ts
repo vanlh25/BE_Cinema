@@ -5,6 +5,7 @@ import {
   GenerateContentResponse,
   GoogleGenAI,
   ThinkingLevel,
+  FinishReason,
 } from '@google/genai';
 import { z } from 'zod';
 import { ENV_VARS } from '../../constants/env.constants';
@@ -207,9 +208,13 @@ export class AiAdvisorService {
     }
 
     const finishReason = response.candidates?.[0]?.finishReason;
-    if (response.promptFeedback?.blockReason || finishReason === 'SAFETY') {
+    if (
+      response.promptFeedback?.blockReason ||
+      finishReason === FinishReason.SAFETY
+    ) {
       return {
-        reply: 'Mình chưa hỗ trợ được câu này. Bạn hỏi mình về phim hoặc lịch chiếu nhé.',
+        reply:
+          'Mình chưa hỗ trợ được câu này. Bạn hỏi mình về phim hoặc lịch chiếu nhé.',
         suggestions: [],
       };
     }

@@ -1,5 +1,19 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, OneToOne, JoinColumn, UpdateDateColumn, CreateDateColumn, Index } from 'typeorm';
-import { EPaymentChannel, EPaymentMethod, EPaymentStatus } from '../enums/payment.enum';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  OneToOne,
+  JoinColumn,
+  UpdateDateColumn,
+  CreateDateColumn,
+  Index,
+} from 'typeorm';
+import {
+  EPaymentChannel,
+  EPaymentMethod,
+  EPaymentStatus,
+} from '../enums/payment.enum';
 import { CounterShift } from '../../shift/entities/counter-shift.entity';
 import { Booking } from '../../booking/entities/booking.entity';
 
@@ -14,7 +28,11 @@ export class Payment {
   @Column({ type: 'enum', enum: EPaymentMethod })
   method: EPaymentMethod;
 
-  @Column({ type: 'enum', enum: EPaymentChannel, default: EPaymentChannel.ONLINE })
+  @Column({
+    type: 'enum',
+    enum: EPaymentChannel,
+    default: EPaymentChannel.ONLINE,
+  })
   channel: EPaymentChannel;
 
   @Column()
@@ -31,7 +49,11 @@ export class Payment {
   transactionCode: string;
 
   @Index()
-  @Column({ type: 'enum', enum: EPaymentStatus, default: EPaymentStatus.PENDING })
+  @Column({
+    type: 'enum',
+    enum: EPaymentStatus,
+    default: EPaymentStatus.PENDING,
+  })
   status: EPaymentStatus;
 
   @Column({ type: 'timestamptz', nullable: true })

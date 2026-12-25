@@ -1,4 +1,11 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  JoinColumn,
+  Index,
+} from 'typeorm';
 import { Booking } from './booking.entity';
 import { ConcessionProduct } from '../../concession/entities/concession-product.entity';
 
@@ -32,4 +39,3 @@ export class BookingConcession {
   @JoinColumn({ name: 'productId' })
   product: ConcessionProduct;
 }
-

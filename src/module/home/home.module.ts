@@ -8,9 +8,7 @@ import { Showtime } from '../showtime/entities/showtime.entity';
 import { Promotion } from '../promotion/entities/promotion.entity';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Movie, Cinema, Showtime, Promotion]),
-  ],
+  imports: [TypeOrmModule.forFeature([Movie, Cinema, Showtime, Promotion])],
   controllers: [HomeController],
   providers: [HomeService],
 })

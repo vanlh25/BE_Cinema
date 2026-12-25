@@ -1,5 +1,10 @@
-import { Controller, Get, Query,
-  StreamableFile, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Query,
+  StreamableFile,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';

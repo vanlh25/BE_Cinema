@@ -26,7 +26,7 @@ export class GuestOrderController {
   constructor(private readonly guestOrderService: GuestOrderService) {}
 
   @Post('lookup')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async lookup(
     @Body() dto: LookupGuestOrderDto,
@@ -36,7 +36,7 @@ export class GuestOrderController {
   }
 
   @Post('schedule-choice')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async chooseSchedule(
     @Body() dto: GuestScheduleChoiceDto,
@@ -46,7 +46,7 @@ export class GuestOrderController {
   }
 
   @Post('resend-tickets')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async resendTickets(
     @Body() dto: LookupGuestOrderDto,

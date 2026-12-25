@@ -1,17 +1,22 @@
 import { JwtService } from '@nestjs/jwt';
-import { Socket } from 'socket.io';
+import type { DefaultEventsMap, Socket } from 'socket.io';
 import { DataSource } from 'typeorm';
 import { User } from '../../../module/users/entities/user.entity';
 import { EUserStatus } from '../../../module/users/enums/user.enum';
 import { RedisService } from '../../../module/redis/redis.service';
 import { IAuthenticatedUser, IJwtPayload } from './jwt-payload.interface';
 
-export interface ISocketWithUser extends Socket {
-  data: {
-    user?: IAuthenticatedUser;
-    joinedShowtimes?: Set<number>;
-  };
+interface ISocketUserData {
+  user?: IAuthenticatedUser;
+  joinedShowtimes?: Set<number>;
 }
+
+export type ISocketWithUser = Socket<
+  DefaultEventsMap,
+  DefaultEventsMap,
+  DefaultEventsMap,
+  ISocketUserData
+>;
 
 /**
  * Đọc danh sách domain Frontend được phép kết nối CORS từ biến môi trường FRONTEND_URL.
@@ -37,7 +42,7 @@ export function getAllowedCorsOrigins(): string[] {
  * @returns Chuỗi JWT Access Token hoặc null nếu client không gửi token
  */
 export function extractSocketAccessToken(client: Socket): string | null {
-  const authToken = client.handshake.auth?.token;
+  const authToken: unknown = client.handshake.auth?.token;
   if (typeof authToken === 'string' && authToken.trim().length > 0) {
     return authToken.startsWith('Bearer ')
       ? authToken.slice(7).trim()

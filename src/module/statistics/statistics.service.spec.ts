@@ -188,7 +188,9 @@ describe('StatisticsService (PostgreSQL)', () => {
       showtimeQb.getRawMany.mockResolvedValue([
         { movieId: 1, totalCapacity: '160', soldSeats: '40' },
       ]);
-      bookingQb.getRawMany.mockResolvedValue([{ movieId: 1, revenue: '4000000' }]);
+      bookingQb.getRawMany.mockResolvedValue([
+        { movieId: 1, revenue: '4000000' },
+      ]);
 
       const result = await service.getMoviePerformance({
         page: 1,
@@ -232,7 +234,9 @@ describe('StatisticsService (PostgreSQL)', () => {
       });
       expect(mockMovieRepo.count).toHaveBeenCalledWith({
         where: {
-          status: expect.objectContaining({ _value: [EMovieStatus.NOW_SHOWING] }),
+          status: expect.objectContaining({
+            _value: [EMovieStatus.NOW_SHOWING],
+          }),
         },
       });
     });

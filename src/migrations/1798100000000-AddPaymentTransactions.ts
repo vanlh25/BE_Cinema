@@ -59,7 +59,9 @@ export class AddPaymentTransactions1798100000000 implements MigrationInterface {
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`DROP TABLE "payment_transactions"`);
-    await queryRunner.query(`DROP TYPE "payment_transactions_refundreason_enum"`);
+    await queryRunner.query(
+      `DROP TYPE "payment_transactions_refundreason_enum"`,
+    );
     await queryRunner.query(`DROP TYPE "payment_transactions_status_enum"`);
     await queryRunner.query(`DROP TYPE "payment_transactions_method_enum"`);
   }

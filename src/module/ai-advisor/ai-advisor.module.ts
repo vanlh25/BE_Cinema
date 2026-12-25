@@ -13,6 +13,11 @@ import { geminiProvider } from './gemini.provider';
 @Module({
   imports: [TypeOrmModule.forFeature([Movie, Showtime, AiChat, AiChatMessage])],
   controllers: [AiAdvisorController],
-  providers: [AiAdvisorService, AdvisorCatalogService, ChatHistoryService, geminiProvider],
+  providers: [
+    AiAdvisorService,
+    AdvisorCatalogService,
+    ChatHistoryService,
+    geminiProvider,
+  ],
 })
 export class AiAdvisorModule {}

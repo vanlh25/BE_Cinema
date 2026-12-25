@@ -23,13 +23,21 @@ describe('GoogleIdentityService', () => {
   });
 
   it('only accepts tokens made for this website', async () => {
-    googleReturns({ sub: '1', email: 'A@Gmail.com', email_verified: true, name: 'An' });
+    googleReturns({
+      sub: '1',
+      email: 'A@Gmail.com',
+      email_verified: true,
+      name: 'An',
+    });
     await expect(service.verify('x')).resolves.toEqual({
       googleId: '1',
       email: 'a@gmail.com',
       fullName: 'An',
     });
-    expect(verifyIdToken).toHaveBeenCalledWith({ idToken: 'x', audience: 'client-1' });
+    expect(verifyIdToken).toHaveBeenCalledWith({
+      idToken: 'x',
+      audience: 'client-1',
+    });
 
     verifyIdToken.mockRejectedValue(new Error('Wrong recipient'));
     await expect(service.verify('x')).rejects.toMatchObject({ status: 401 });
@@ -37,8 +45,14 @@ describe('GoogleIdentityService', () => {
 
   it.each([
     ['an unverified email', { email: 'a@gmail.com', email_verified: false }],
-    ['an outside email Google does not manage', { email: 'a@yahoo.com', email_verified: true }],
-    ['an address that only looks like Gmail', { email: 'a@notgmail.com', email_verified: true }],
+    [
+      'an outside email Google does not manage',
+      { email: 'a@yahoo.com', email_verified: true },
+    ],
+    [
+      'an address that only looks like Gmail',
+      { email: 'a@notgmail.com', email_verified: true },
+    ],
   ])('rejects %s', async (_name, payload) => {
     googleReturns({ sub: '1', ...payload });
     await expect(service.verify('x')).rejects.toMatchObject({ status: 400 });
@@ -66,7 +80,8 @@ describe('AuthService.loginWithGoogle', () => {
               isGoogleLookup = sql.includes('googleId');
               return builder;
             },
-            getOne: () => Promise.resolve(isGoogleLookup ? byGoogleId : byEmail),
+            getOne: () =>
+              Promise.resolve(isGoogleLookup ? byGoogleId : byEmail),
           };
           return builder;
         },
@@ -84,7 +99,12 @@ describe('AuthService.loginWithGoogle', () => {
       { emit: jest.fn() },
     ] as unknown as ConstructorParameters<typeof AuthService>),
   );
-  const existing = { id: 9, email: 'a@gmail.com', status: EUserStatus.ACTIVE, googleId: null };
+  const existing = {
+    id: 9,
+    email: 'a@gmail.com',
+    status: EUserStatus.ACTIVE,
+    googleId: null,
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -101,7 +121,10 @@ describe('AuthService.loginWithGoogle', () => {
 
   it('creates a customer and moves their guest orders in', async () => {
     const session = await service.loginWithGoogle(profile);
-    expect(session.response.data?.user).toMatchObject({ id: 50, role: 'CUSTOMER' });
+    expect(session.response.data?.user).toMatchObject({
+      id: 50,
+      role: 'CUSTOMER',
+    });
     expect(managerUpdate).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ guestEmail: 'a@gmail.com' }),
@@ -111,9 +134,13 @@ describe('AuthService.loginWithGoogle', () => {
 
   it('blocks locked accounts and emails tied to another Google account', async () => {
     byEmail = { ...existing, status: EUserStatus.BLOCKED };
-    await expect(service.loginWithGoogle(profile)).rejects.toMatchObject({ status: 403 });
+    await expect(service.loginWithGoogle(profile)).rejects.toMatchObject({
+      status: 403,
+    });
     byEmail = { ...existing, googleId: 'g-other' };
-    await expect(service.loginWithGoogle(profile)).rejects.toMatchObject({ status: 409 });
+    await expect(service.loginWithGoogle(profile)).rejects.toMatchObject({
+      status: 409,
+    });
     expect(update).not.toHaveBeenCalled();
   });
 });

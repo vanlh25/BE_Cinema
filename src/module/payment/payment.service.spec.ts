@@ -30,10 +30,17 @@ describe('PaymentService & Signature Verification', () => {
   let momoService: MomoService;
   let vnpayService: VnpayService;
   const paypal = { buildPaymentUrl: jest.fn() };
-  const stripe = { createSession: jest.fn(), closeSession: jest.fn(), isCancelTokenValid: jest.fn() };
+  const stripe = {
+    createSession: jest.fn(),
+    closeSession: jest.fn(),
+    isCancelTokenValid: jest.fn(),
+  };
   const bookingRepo = { findOne: jest.fn() };
   const transactionRepo = { findOne: jest.fn(), count: jest.fn() };
-  const settlement = { confirmDirectPayment: jest.fn(), markAttemptFailed: jest.fn() };
+  const settlement = {
+    confirmDirectPayment: jest.fn(),
+    markAttemptFailed: jest.fn(),
+  };
   const reconcile = {
     checkBooking: jest.fn(),
     checkBookingThrottled: jest.fn(),
@@ -100,11 +107,16 @@ describe('PaymentService & Signature Verification', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentService,
-        { provide: getRepositoryToken(PaymentTransaction), useValue: transactionRepo },
+        {
+          provide: getRepositoryToken(PaymentTransaction),
+          useValue: transactionRepo,
+        },
         { provide: getRepositoryToken(Booking), useValue: bookingRepo },
         {
           provide: getDataSourceToken(),
-          useValue: { transaction: (run: (m: unknown) => unknown) => run(manager) },
+          useValue: {
+            transaction: (run: (m: unknown) => unknown) => run(manager),
+          },
         },
         { provide: PaymentSettlementService, useValue: settlement },
         { provide: PaymentReconcileService, useValue: reconcile },
@@ -211,12 +223,16 @@ describe('PaymentService & Signature Verification', () => {
 
     it('trả RspCode=01 khi không có giao dịch', async () => {
       transactionRepo.findOne.mockResolvedValue(null);
-      await expect(paymentService.processVnpayIPN(signedPayment())).resolves.toMatchObject({ RspCode: '01' });
+      await expect(
+        paymentService.processVnpayIPN(signedPayment()),
+      ).resolves.toMatchObject({ RspCode: '01' });
     });
 
     it('báo lệch tiền (04) nhưng vẫn chuyển khoản tiền đi ghi nhận', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
-      await expect(paymentService.processVnpayIPN(signedPayment('5000000'))).resolves.toMatchObject({ RspCode: '04' });
+      await expect(
+        paymentService.processVnpayIPN(signedPayment('5000000')),
+      ).resolves.toMatchObject({ RspCode: '04' });
       expect(reconcile.applyResult).toHaveBeenCalledWith(attempt, {
         state: EGatewayState.PAID,
         amount: 50000,
@@ -228,27 +244,39 @@ describe('PaymentService & Signature Verification', () => {
       'trả 02 và không xử lý lại khi giao dịch đã %s',
       async (status) => {
         transactionRepo.findOne.mockResolvedValue({ ...attempt, status });
-        await expect(paymentService.processVnpayIPN(signedPayment())).resolves.toMatchObject({ RspCode: '02' });
+        await expect(
+          paymentService.processVnpayIPN(signedPayment()),
+        ).resolves.toMatchObject({ RspCode: '02' });
         expect(reconcile.applyResult).not.toHaveBeenCalled();
       },
     );
 
     it('xử lý trang quay về như IPN và trả mã đơn thật', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
-      await expect(paymentService.handleVnpayReturn(signedPayment())).resolves.toBe('BK-004');
+      await expect(
+        paymentService.handleVnpayReturn(signedPayment()),
+      ).resolves.toBe('BK-004');
       expect(reconcile.applyResult).toHaveBeenCalledTimes(1);
     });
 
     it('trang quay về giả chữ ký không đổi được gì', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
-      await paymentService.handleVnpayReturn({ ...signedPayment(), vnp_SecureHash: 'x' });
+      await paymentService.handleVnpayReturn({
+        ...signedPayment(),
+        vnp_SecureHash: 'x',
+      });
       expect(reconcile.applyResult).not.toHaveBeenCalled();
     });
   });
 
   it('never lets the VNPay link outlive the booking', () => {
     jest.useFakeTimers().setSystemTime(new Date('2030-01-01T09:56:00.000Z'));
-    const url = vnpayService.buildPaymentUrl('BK7', 90000, '127.0.0.1', new Date('2030-01-01T10:00:00.000Z'));
+    const url = vnpayService.buildPaymentUrl(
+      'BK7',
+      90000,
+      '127.0.0.1',
+      new Date('2030-01-01T10:00:00.000Z'),
+    );
     expect(url).toContain('vnp_ExpireDate=20300101170000');
     jest.useRealTimers();
   });
@@ -256,14 +284,18 @@ describe('PaymentService & Signature Verification', () => {
   describe('quay về từ cổng', () => {
     it('hỏi thẳng MoMo khi khách quay về, kể cả khi không có IPN', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
-      await expect(paymentService.handleMomoReturn('BK-004-AAA')).resolves.toBe('BK-004');
+      await expect(paymentService.handleMomoReturn('BK-004-AAA')).resolves.toBe(
+        'BK-004',
+      );
       expect(reconcile.checkTransaction).toHaveBeenCalledWith(attempt);
     });
 
     it('vẫn đưa khách về trang kết quả khi xử lý lỗi', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
       reconcile.checkTransaction.mockRejectedValue(new Error('db'));
-      await expect(paymentService.handleMomoReturn('BK-004-AAA')).resolves.toBe('BK-004');
+      await expect(paymentService.handleMomoReturn('BK-004-AAA')).resolves.toBe(
+        'BK-004',
+      );
     });
 
     it('chặn thao tác PayPal nếu token không khớp', async () => {
@@ -277,7 +309,11 @@ describe('PaymentService & Signature Verification', () => {
     });
 
     it('chỉ đóng trang Stripe khi yêu cầu hủy có mã đúng', async () => {
-      const paid = { state: EGatewayState.PAID, amount: 200000, transactionCode: 'pi_1' };
+      const paid = {
+        state: EGatewayState.PAID,
+        amount: 200000,
+        transactionCode: 'pi_1',
+      };
       transactionRepo.findOne.mockResolvedValue(attempt);
       stripe.closeSession.mockResolvedValue(paid);
       stripe.isCancelTokenValid.mockReturnValueOnce(false);
@@ -288,49 +324,85 @@ describe('PaymentService & Signature Verification', () => {
       await paymentService.handleStripeCancel('BK-004-AAA', 'OK');
       expect(stripe.closeSession).toHaveBeenCalledWith('PP-1', 'BK-004-AAA');
       // Khách kịp trả trước khi bấm quay lại thì vẫn phải ghi nhận tiền
-      expect(reconcile.applyResult).toHaveBeenCalledWith(expect.objectContaining({ id: 5 }), paid);
+      expect(reconcile.applyResult).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 5 }),
+        paid,
+      );
     });
   });
 
   describe('createPaymentUrl', () => {
     const pay = (method: EPaymentMethod) =>
-      paymentService.createPaymentUrl(customerUser, { bookingId: 4, method }, '127.0.0.1');
+      paymentService.createPaymentUrl(
+        customerUser,
+        { bookingId: 4, method },
+        '127.0.0.1',
+      );
 
     it('chặn khách hàng thường chọn thanh toán CASH (403)', async () => {
       bookingRepo.findOne.mockResolvedValue(pendingBooking);
-      await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({
+        status: HttpStatus.FORBIDDEN,
+      });
     });
 
     describe('đơn tại quầy', () => {
-      const counterOrder = { ...pendingBooking, source: EBookingSource.OFFLINE, staffId: 7 };
+      const counterOrder = {
+        ...pendingBooking,
+        source: EBookingSource.OFFLINE,
+        staffId: 7,
+      };
       const staff = { ...customerUser, id: 7, role: EUserRole.STAFF };
       const collect = (method: EPaymentMethod, referenceCode?: string) =>
-        paymentService.createPaymentUrl(staff, { bookingId: 4, method, referenceCode }, '127.0.0.1');
+        paymentService.createPaymentUrl(
+          staff,
+          { bookingId: 4, method, referenceCode },
+          '127.0.0.1',
+        );
 
       beforeEach(() => bookingRepo.findOne.mockResolvedValue(counterOrder));
 
       it('chuyển khoản và thẻ phải có mã giao dịch, tiền mặt thì không', async () => {
-        await expect(collect(EPaymentMethod.BANK_TRANSFER)).rejects.toMatchObject({
+        await expect(
+          collect(EPaymentMethod.BANK_TRANSFER),
+        ).rejects.toMatchObject({
           response: { error: { code: 'REFERENCE_CODE_REQUIRED' } },
         });
         await collect(EPaymentMethod.CASH, 'THUA');
         expect(settlement.confirmDirectPayment).toHaveBeenLastCalledWith(
-          4, 'CASH', expect.any(String), 'COUNTER', 200000, { staffId: 7, referenceCode: null },
+          4,
+          'CASH',
+          expect.any(String),
+          'COUNTER',
+          200000,
+          { staffId: 7, referenceCode: null },
         );
         await collect(EPaymentMethod.CARD, 'REF123');
         expect(settlement.confirmDirectPayment).toHaveBeenLastCalledWith(
-          4, 'CARD', expect.any(String), 'COUNTER', 200000, { staffId: 7, referenceCode: 'REF123' },
+          4,
+          'CARD',
+          expect.any(String),
+          'COUNTER',
+          200000,
+          { staffId: 7, referenceCode: 'REF123' },
         );
       });
 
       it('khách gắn với đơn không tự xác nhận được, kể cả đơn 0 đồng', async () => {
-        bookingRepo.findOne.mockResolvedValue({ ...counterOrder, totalAmount: 0 });
-        await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+        bookingRepo.findOne.mockResolvedValue({
+          ...counterOrder,
+          totalAmount: 0,
+        });
+        await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({
+          status: HttpStatus.FORBIDDEN,
+        });
         expect(settlement.confirmDirectPayment).not.toHaveBeenCalled();
       });
 
       it('không mở cổng trực tuyến cho đơn tại quầy', async () => {
-        await expect(collect(EPaymentMethod.MOMO)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+        await expect(collect(EPaymentMethod.MOMO)).rejects.toMatchObject({
+          status: HttpStatus.FORBIDDEN,
+        });
       });
     });
 
@@ -339,7 +411,8 @@ describe('PaymentService & Signature Verification', () => {
       manager.findOne.mockResolvedValue(pendingBooking);
       const first = await pay(EPaymentMethod.VNPAY);
       const second = await pay(EPaymentMethod.VNPAY);
-      const ref = (url?: string) => new URL(url ?? '').searchParams.get('vnp_TxnRef');
+      const ref = (url?: string) =>
+        new URL(url ?? '').searchParams.get('vnp_TxnRef');
       expect(ref(first.data?.payUrl)).toMatch(/^BK-004-[0-9A-F]{6}$/);
       expect(ref(first.data?.payUrl)).not.toBe(ref(second.data?.payUrl));
     });
@@ -347,31 +420,51 @@ describe('PaymentService & Signature Verification', () => {
     it('dùng lại link cũ chỉ khi cùng cổng và cùng số tiền', async () => {
       bookingRepo.findOne.mockResolvedValue(pendingBooking);
       transactionRepo.findOne.mockResolvedValue({ payUrl: 'https://old' });
-      await expect(pay(EPaymentMethod.PAYPAL)).resolves.toMatchObject({ data: { payUrl: 'https://old' } });
+      await expect(pay(EPaymentMethod.PAYPAL)).resolves.toMatchObject({
+        data: { payUrl: 'https://old' },
+      });
       expect(transactionRepo.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { bookingId: 4, method: 'PAYPAL', amount: 200000, status: 'PENDING_PAYMENT' },
+          where: {
+            bookingId: 4,
+            method: 'PAYPAL',
+            amount: 200000,
+            status: 'PENDING_PAYMENT',
+          },
         }),
       );
       // Lần hỏng ở cổng khác không còn được tính khi khách quay lại link này
       expect(manager.save).toHaveBeenCalledWith(
         Payment,
-        expect.objectContaining({ payUrl: 'https://old', status: 'PENDING_PAYMENT' }),
+        expect.objectContaining({
+          payUrl: 'https://old',
+          status: 'PENDING_PAYMENT',
+        }),
       );
     });
 
     it('không mở cổng mới khi cổng trước báo đã trả tiền', async () => {
       bookingRepo.findOne
         .mockResolvedValueOnce(pendingBooking)
-        .mockResolvedValueOnce({ ...pendingBooking, status: EBookingStatus.PAID });
-      await expect(pay(EPaymentMethod.PAYPAL)).resolves.toMatchObject({ data: { paymentRequired: false } });
+        .mockResolvedValueOnce({
+          ...pendingBooking,
+          status: EBookingStatus.PAID,
+        });
+      await expect(pay(EPaymentMethod.PAYPAL)).resolves.toMatchObject({
+        data: { paymentRequired: false },
+      });
       expect(paypal.buildPaymentUrl).not.toHaveBeenCalled();
     });
 
     it('bỏ link vừa tạo nếu đơn đổi tiền trong lúc chờ cổng', async () => {
       bookingRepo.findOne.mockResolvedValue(pendingBooking);
-      manager.findOne.mockResolvedValue({ ...pendingBooking, totalAmount: 250000 });
-      await expect(pay(EPaymentMethod.VNPAY)).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      manager.findOne.mockResolvedValue({
+        ...pendingBooking,
+        totalAmount: 250000,
+      });
+      await expect(pay(EPaymentMethod.VNPAY)).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+      });
       expect(manager.save).not.toHaveBeenCalled();
     });
 
@@ -387,14 +480,25 @@ describe('PaymentService & Signature Verification', () => {
   describe('getPaymentStatus', () => {
     it('từ chối khách hàng khác (IDOR 403) trước khi hỏi cổng', async () => {
       bookingRepo.findOne.mockResolvedValue({ ...pendingBooking, userId: 999 });
-      await expect(paymentService.getPaymentStatus(customerUser, 4)).rejects.toBeInstanceOf(CustomException);
+      await expect(
+        paymentService.getPaymentStatus(customerUser, 4),
+      ).rejects.toBeInstanceOf(CustomException);
       expect(reconcile.checkBookingThrottled).not.toHaveBeenCalled();
     });
 
     it('lần trả hỏng vẫn để đơn ở trạng thái chờ và báo có thể thử lại', async () => {
-      bookingRepo.findOne.mockResolvedValue({ ...pendingBooking, payment: { status: EPaymentStatus.FAILED } as Payment });
-      await expect(paymentService.getPaymentStatus(customerUser, 4)).resolves.toMatchObject({
-        data: { status: 'PENDING', isLastAttemptFailed: true, hasPendingRefund: false },
+      bookingRepo.findOne.mockResolvedValue({
+        ...pendingBooking,
+        payment: { status: EPaymentStatus.FAILED } as Payment,
+      });
+      await expect(
+        paymentService.getPaymentStatus(customerUser, 4),
+      ).resolves.toMatchObject({
+        data: {
+          status: 'PENDING',
+          isLastAttemptFailed: true,
+          hasPendingRefund: false,
+        },
       });
     });
   });

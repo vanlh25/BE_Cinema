@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { ENV_VARS } from '../../constants/env.constants';
-import { Injectable, Logger } from '@nestjs/common';
-import { MailerService } from '@nestjs-modules/mailer';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { Transporter } from 'nodemailer';
 import type { Attachment } from 'nodemailer/lib/mailer';
 import * as QRCode from 'qrcode';
 
@@ -37,6 +37,8 @@ export interface INoticeEmailPayload {
   action?: { label: string; url: string };
 }
 
+export const MAIL_TRANSPORT = Symbol('MAIL_TRANSPORT');
+
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const QR_IMAGE_WIDTH = 220;
 
@@ -48,7 +50,7 @@ export class MailService {
   private readonly logger = new Logger(MailService.name);
 
   constructor(
-    private readonly mailerService: MailerService,
+    @Inject(MAIL_TRANSPORT) private readonly transport: Transporter,
     private readonly configService: ConfigService,
   ) {}
 
@@ -71,7 +73,7 @@ export class MailService {
     const safeTitle = this.escapeHtml(title);
     const safeOtp = this.escapeHtml(otpCode);
 
-    await this.mailerService.sendMail({
+    await this.transport.sendMail({
       to: toEmail,
       subject,
       html: `
@@ -158,7 +160,7 @@ export class MailService {
       .join(', ');
 
     // Bước 3: Gửi email xác nhận vé kèm toàn bộ ảnh QR đính kèm inline
-    await this.mailerService.sendMail({
+    await this.transport.sendMail({
       to: payload.toEmail,
       subject: `[Cinema Booking] Xác nhận đặt vé thành công - ${payload.bookingCode}`,
       html: `
@@ -246,7 +248,7 @@ export class MailService {
       ? `<p style="margin: 24px 0;"><a href="${this.escapeHtml(payload.action.url)}" style="display: inline-block; padding: 12px 20px; background-color: #b91c1c; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;">${this.escapeHtml(payload.action.label)}</a></p>`
       : '';
 
-    await this.mailerService.sendMail({
+    await this.transport.sendMail({
       to: payload.toEmail,
       subject: `[Cinema Booking] ${payload.subject}`,
       html: `

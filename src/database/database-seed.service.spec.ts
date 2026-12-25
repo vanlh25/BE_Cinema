@@ -52,7 +52,8 @@ describe('DatabaseSeedService', () => {
     });
     expect(mockUserRepository.save).toHaveBeenCalledTimes(1);
 
-    const savedPayload = mockUserRepository.create.mock.calls[0][0] as Partial<User>;
+    const savedPayload = mockUserRepository.create.mock
+      .calls[0][0] as Partial<User>;
     expect(savedPayload.role).toBe(EUserRole.ADMIN);
     expect(savedPayload.status).toBe(EUserStatus.ACTIVE);
     expect(savedPayload.password).toBeDefined();
@@ -70,7 +71,10 @@ describe('DatabaseSeedService', () => {
       if (key === ENV_VARS.ADMIN_PASSWORD) return 'secret_pass';
       return undefined;
     });
-    mockUserRepository.findOne.mockResolvedValue({ id: 1, email: 'admin@gmail.com' });
+    mockUserRepository.findOne.mockResolvedValue({
+      id: 1,
+      email: 'admin@gmail.com',
+    });
 
     const isCreated = await service.seedDefaultAdmin();
 

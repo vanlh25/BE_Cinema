@@ -21,6 +21,7 @@ export class CounterShift {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index('IDX_counter_shifts_staffId')
   @Column()
   staffId: number;
 
