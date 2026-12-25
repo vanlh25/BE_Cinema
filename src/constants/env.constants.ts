@@ -61,6 +61,9 @@ export const ENV_VARS = {
   STRIPE_RETURN_URL: 'STRIPE_RETURN_URL',
   STRIPE_CANCEL_URL: 'STRIPE_CANCEL_URL',
 
+  // Đăng nhập Google, trống thì tắt tính năng
+  GOOGLE_CLIENT_ID: 'GOOGLE_CLIENT_ID',
+
   // Trợ lý phim AI
   GEMINI_API_KEY: 'GEMINI_API_KEY',
   AI_MODEL: 'AI_MODEL',

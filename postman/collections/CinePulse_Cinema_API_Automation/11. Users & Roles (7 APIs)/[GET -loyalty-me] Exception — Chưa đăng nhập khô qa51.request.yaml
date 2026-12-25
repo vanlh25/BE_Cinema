@@ -1,6 +1,6 @@
 $kind: http-request
-name: "[GET /users/loyalty-info] Exception — Chưa đăng nhập không xem điểm"
-url: "{{baseUrl}}/users/loyalty-info"
+name: "[GET /loyalty/me] Exception — Chưa đăng nhập không xem điểm"
+url: "{{baseUrl}}/loyalty/me"
 method: GET
 auth:
   type: noauth

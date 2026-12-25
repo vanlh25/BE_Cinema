@@ -8,6 +8,8 @@ import { SeatGateway } from '../../booking/seat.gateway';
 import { RedisService } from '../../redis/redis.service';
 import { ShiftService } from '../../shift/shift.service';
 import { TicketService } from '../../ticket/ticket.service';
+import { PointTransaction } from '../../loyalty/entities/point-transaction.entity';
+import { User } from '../../users/entities/user.entity';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
 import { Refund } from '../entities/refund.entity';
@@ -33,11 +35,14 @@ describe('PaymentSettlementService', () => {
   const emit = jest.fn();
   const save = jest.fn();
   const exists = jest.fn();
+  const insert = jest.fn();
+  let yearlySpend = 0;
   const sendAfterPaid = jest.fn();
   const lockOpenShift = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    yearlySpend = 0;
     booking = {
       id: 1, bookingCode: 'BK-1', userId: 9, showtimeId: 3, pointsUsed: 0,
       status: EBookingStatus.PENDING, totalAmount: 90000,
@@ -64,6 +69,9 @@ describe('PaymentSettlementService', () => {
     const queryBuilder = {
       update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(), execute: jest.fn(),
+      leftJoin: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawOne: jest.fn(() => Promise.resolve({ spend: String(yearlySpend) })),
     };
     const manager = {
       update,
@@ -71,12 +79,13 @@ describe('PaymentSettlementService', () => {
         Promise.resolve(
           entity === Booking ? { ...booking }
           : entity === Payment ? summary
+          : entity === User ? { id: 9, loyaltyPoints: 500 }
           : options.where.id ? { ...transactions.find((t) => t.id === options.where.id) }
           : transactions[transactions.length - 1],
         ),
       ),
       find: jest.fn().mockResolvedValue([]),
-      save, exists, findOneOrFail: jest.fn().mockResolvedValue({ room: { cinemaId: 5 } }), create: jest.fn((_e: unknown, data: unknown) => data),
+      save, exists, insert, findOneOrFail: jest.fn().mockResolvedValue({ room: { cinemaId: 5 } }), create: jest.fn((_e: unknown, data: unknown) => data),
       createQueryBuilder: () => queryBuilder,
     };
 
@@ -130,6 +139,25 @@ describe('PaymentSettlementService', () => {
     expect(booking.status).toBe(statusBefore);
     expect(generateTickets).not.toHaveBeenCalled();
     expect(emit).toHaveBeenCalledWith('notification.create', expect.objectContaining({ userId: 9 }));
+  });
+
+  it.each([
+    ['member', 0, 9000],
+    ['silver', 2_000_000, 10800],
+    ['gold', 5_000_000, 13500],
+  ])('gives %s customers their own point rate and remembers it on the order', async (_tier, spend, points) => {
+    yearlySpend = spend;
+    await service.settlePaidTransaction(5, 90000, 'M1');
+    expect(booking.pointsEarned).toBe(points);
+    expect(insert).toHaveBeenCalledWith(PointTransaction, {
+      userId: 9, bookingId: 1, type: 'EARNED', amount: points, balanceAfter: 500 + points,
+    });
+  });
+
+  it('gives no points for tickets bought before the account existed', async () => {
+    booking.guestEmail = 'khach@example.com';
+    await service.settlePaidTransaction(5, 90000, 'M1');
+    expect(insert).not.toHaveBeenCalled();
   });
 
   it('shows the refund on a closed order but never touches the summary of a paid one', async () => {

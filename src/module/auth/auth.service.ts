@@ -4,7 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { randomInt, randomUUID } from 'crypto';
+import { randomBytes, randomInt, randomUUID } from 'crypto';
 import { IsNull, Repository } from 'typeorm';
 import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
@@ -23,6 +23,7 @@ import { LoginDto } from './dto/login.dto';
 import { SendOtpDto } from './dto/otp.dto';
 import { ChangePasswordDto, ResetPasswordDto } from './dto/password.dto';
 import { RegisterDto } from './dto/register.dto';
+import type { IGoogleProfile } from './google-identity.service';
 import { EOtpPurpose } from './enums/otp.enum';
 
 export interface IAuthUserResponse {
@@ -48,6 +49,7 @@ export interface IAuthSessionResult {
 }
 
 const BCRYPT_SALT_ROUNDS = 10;
+const UNUSABLE_PASSWORD_BYTES = 32;
 const OTP_TTL_SECONDS = 10 * 60;
 const OTP_COOLDOWN_SECONDS = 60;
 const OTP_MAX_ATTEMPTS = 5;
@@ -163,6 +165,100 @@ export class AuthService {
   }
 
   /**
+   * Đăng nhập bằng Google. Chưa có tài khoản thì tạo mới, đã có tài khoản cùng email thì liên kết.
+   *
+   * @param profile Thông tin đã được GoogleIdentityService xác minh chữ ký và chủ email
+   * @throws CustomException (403) Khi tài khoản đã bị khóa
+   * @throws CustomException (409) Khi email này đã gắn với một tài khoản Google khác
+   */
+  async loginWithGoogle(profile: IGoogleProfile): Promise<IAuthSessionResult> {
+    // Bước 1: Tìm theo mã Google trước vì email của tài khoản Google có thể đổi
+    const user =
+      (await this.findGoogleUser({ googleId: profile.googleId })) ??
+      (await this.findGoogleUser({ email: profile.email }));
+
+    if (user?.status === EUserStatus.BLOCKED) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_BLOCKED',
+        'Tài khoản của bạn đã bị khóa, vui lòng liên hệ quản trị viên',
+      );
+    }
+    if (user?.googleId && user.googleId !== profile.googleId) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'GOOGLE_ACCOUNT_MISMATCH',
+        'Email này đã liên kết với một tài khoản Google khác',
+      );
+    }
+
+    // Bước 2: Tài khoản cũ thì liên kết, người mới thì tạo và nhập các vé đã mua bằng email này
+    if (user && !user.googleId) {
+      await this.userRepository.update(
+        { id: user.id },
+        { googleId: profile.googleId },
+      );
+    }
+    const account = user ?? (await this.createGoogleUser(profile));
+
+    // Bước 3: Cấp phiên giống đăng nhập bằng mật khẩu
+    const { accessToken, refreshToken, refreshTtlSeconds } =
+      await this.issueTokenPair(account);
+    return {
+      response: new ApiResponse(true, 'Đăng nhập thành công', {
+        accessToken,
+        user: this.toAuthUserResponse(account),
+      }),
+      refreshToken,
+      refreshTtlSeconds,
+    };
+  }
+
+  private findGoogleUser(
+    where: { googleId: string } | { email: string },
+  ): Promise<User | null> {
+    const [[column, value]] = Object.entries(where);
+    return this.userRepository
+      .createQueryBuilder('user')
+      .addSelect(['user.googleId', 'user.tokenVersion'])
+      .where(`user.${column} = :value`, { value })
+      .getOne();
+  }
+
+  private async createGoogleUser(profile: IGoogleProfile): Promise<User> {
+    // SECURITY: mật khẩu ngẫu nhiên không lưu ở đâu; khách muốn dùng mật khẩu thì qua "Quên mật khẩu"
+    const password = await bcrypt.hash(
+      randomBytes(UNUSABLE_PASSWORD_BYTES).toString('base64url'),
+      BCRYPT_SALT_ROUNDS,
+    );
+    const user = await this.saveUserWithGuestOrders(
+      this.userRepository.create({
+        email: profile.email,
+        fullName: profile.fullName,
+        googleId: profile.googleId,
+        password,
+        role: EUserRole.CUSTOMER,
+        status: EUserStatus.ACTIVE,
+        tokenVersion: 0,
+        loyaltyPoints: 0,
+      }),
+    );
+    this.welcome(user.id);
+    return user;
+  }
+
+  private welcome(userId: number): void {
+    this.eventEmitter.emit('notification.create', {
+      userId,
+      subject: 'Chào mừng bạn đến với Cinema Booking',
+      content:
+        'Cảm ơn bạn đã đăng ký tài khoản. Chúc bạn có những trải nghiệm xem phim tuyệt vời!',
+      type: ENotificationType.SYSTEM,
+      link: '/profile',
+    });
+  }
+
+  /**
    * Lưu tài khoản mới và nhập các vé đã mua bằng cùng email khi chưa có tài khoản.
    * Chỉ gọi sau khi OTP xác nhận đúng chủ email; vé cũ không được cộng điểm.
    */
@@ -233,14 +329,7 @@ export class AuthService {
     const { accessToken, refreshToken, refreshTtlSeconds } =
       await this.issueTokenPair(savedUser);
 
-    this.eventEmitter.emit('notification.create', {
-      userId: savedUser.id,
-      subject: 'Chào mừng bạn đến với Cinema Booking',
-      content:
-        'Cảm ơn bạn đã đăng ký tài khoản. Chúc bạn có những trải nghiệm xem phim tuyệt vời!',
-      type: ENotificationType.SYSTEM,
-      link: '/profile',
-    });
+    this.welcome(savedUser.id);
 
     return {
       response: new ApiResponse(true, 'Đăng ký thành công', {

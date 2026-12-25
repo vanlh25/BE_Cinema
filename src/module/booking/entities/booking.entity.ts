@@ -73,6 +73,14 @@ export class Booking {
   @Column({ default: 0 })
   pointsUsed: number;
 
+  // Điểm đã cộng khi trả tiền; mỗi hạng một mức nên phải lưu để thu lại đúng số khi hoàn tiền
+  @Column({ type: 'integer', default: 0 })
+  pointsEarned: number;
+
+  // Giờ chiếu đã nhắc khách; suất đổi giờ thì khác giá trị này nên khách được nhắc lại
+  @Column({ type: 'timestamptz', nullable: true })
+  remindedFor: Date | null;
+
   @Index()
   @Column({
     type: 'enum',

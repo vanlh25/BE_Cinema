@@ -12,6 +12,9 @@ import { Movie } from '../../movie/entities/movie.entity';
 import { Booking } from '../../booking/entities/booking.entity';
 
 @Entity('promotions')
+@Index('UQ_promotions_owner_birthdayYear', ['ownerUserId', 'birthdayYear'], {
+  unique: true,
+})
 export class Promotion {
   @PrimaryGeneratedColumn()
   id: number;
@@ -63,6 +66,14 @@ export class Promotion {
   // Các rạp áp dụng; trống là mọi rạp
   @Column({ type: 'int', array: true, nullable: true })
   cinemaIds: number[] | null;
+
+  // Mã riêng của một khách; trống là mã chung
+  @Column({ type: 'int', nullable: true })
+  ownerUserId: number | null;
+
+  // Năm tặng mã sinh nhật, mỗi khách mỗi năm một mã
+  @Column({ type: 'int', nullable: true })
+  birthdayYear: number | null;
 
   @ManyToOne(() => Movie, (movie) => movie.promotions, { nullable: true })
   @JoinColumn({ name: 'movieId' })

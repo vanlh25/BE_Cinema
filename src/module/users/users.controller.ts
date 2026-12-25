@@ -18,6 +18,7 @@ import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.
 import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
 import {
+  CorrectDateOfBirthDto,
   CreateStaffDto,
   GetUsersQueryDto,
   SearchUsersQueryDto,
@@ -29,7 +30,6 @@ import {
 import { EUserRole } from './enums/user.enum';
 import {
   ICreateStaffResponse,
-  ILoyaltyInfoResponse,
   IUserPublicResponse,
   UsersService,
 } from './users.service';
@@ -77,15 +77,6 @@ export class UsersController {
     return this.usersService.getProfile(req.user.id);
   }
 
-  @Get('loyalty-info')
-  @UseGuards(JwtAuthGuard)
-  @HttpCode(HttpStatus.OK)
-  async getLoyaltyInfo(
-    @Req() req: IAuthenticatedRequest,
-  ): Promise<ApiResponse<ILoyaltyInfoResponse>> {
-    return this.usersService.getLoyaltyInfo(req.user.id);
-  }
-
   @Put('profile')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
@@ -106,6 +97,17 @@ export class UsersController {
     @Req() req: IAuthenticatedRequest,
   ): Promise<ApiResponse<IUserPublicResponse>> {
     return this.usersService.updateUserStatus(id, dto.status, req.user.id);
+  }
+
+  @Put(':id/date-of-birth')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  async correctDateOfBirth(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CorrectDateOfBirthDto,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    return this.usersService.correctDateOfBirth(id, dto.dateOfBirth);
   }
 
   @Put(':id/cinema')

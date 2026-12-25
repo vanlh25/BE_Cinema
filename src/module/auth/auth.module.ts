@@ -8,6 +8,7 @@ import { JwtStrategy } from '../../core/security/jwt/jwt.strategy';
 import { MailModule } from '../mails/mail.module';
 import { User } from '../users/entities/user.entity';
 import { AuthController } from './auth.controller';
+import { GoogleIdentityService } from './google-identity.service';
 import { AuthService, parseDurationToSeconds } from './auth.service';
 
 const DEFAULT_ACCESS_EXPIRES_SECONDS = 15 * 60;
@@ -43,7 +44,7 @@ const DEFAULT_ACCESS_EXPIRES_SECONDS = 15 * 60;
       },
     }),
   ],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, GoogleIdentityService, JwtStrategy],
   controllers: [AuthController],
   exports: [AuthService, JwtModule],
 })
