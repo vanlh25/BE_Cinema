@@ -5,6 +5,7 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
 import { ESeatHoldStatus } from '../booking/enums/booking.enum';
+import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
@@ -82,6 +83,7 @@ export class CinemaService {
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
     private readonly impactService: ShowtimeImpactService,
+    private readonly cloudinaryService: CloudinaryService,
   ) {}
 
   private toClientRoomType(roomType: ERoomType): ClientRoomType {
@@ -204,6 +206,9 @@ export class CinemaService {
         name: `%${this.escapeLikePattern(query.name.trim())}%`,
       });
     }
+    if (query.city) {
+      builder.andWhere('cinema.city = :city', { city: query.city });
+    }
     if (query.address) {
       builder.andWhere(`cinema.address ILIKE :address ESCAPE '\\'`, {
         address: `%${this.escapeLikePattern(query.address.trim())}%`,
@@ -233,6 +238,52 @@ export class CinemaService {
       totalItems,
       totalPages,
     });
+  }
+
+  /** Các tỉnh thành đang có rạp, dùng cho bộ lọc của khách. */
+  async getCities(): Promise<ApiResponse<string[]>> {
+    const rows = await this.cinemaRepository
+      .createQueryBuilder('cinema')
+      .select('DISTINCT cinema.city', 'city')
+      .where('cinema.city IS NOT NULL')
+      .orderBy('city', 'ASC')
+      .getRawMany<{ city: string }>();
+    return new ApiResponse(
+      true,
+      'Lấy danh sách tỉnh thành thành công',
+      rows.map((row) => row.city),
+    );
+  }
+
+  /**
+   * Thay ảnh đại diện của rạp.
+   *
+   * @throws CustomException (400) Khi không gửi kèm ảnh
+   * @throws CustomException (404) Khi không tìm thấy rạp
+   */
+  async updateCinemaImage(
+    id: number,
+    image: Express.Multer.File | undefined,
+  ): Promise<ApiResponse<Cinema>> {
+    if (!image) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'IMAGE_REQUIRED',
+        'Vui lòng chọn ảnh rạp',
+      );
+    }
+    const cinema = await this.cinemaRepository.findOne({ where: { id } });
+    if (!cinema) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'CINEMA_NOT_FOUND',
+        'Không tìm thấy rạp chiếu phim',
+      );
+    }
+    const uploaded = await this.cloudinaryService.uploadImage(image);
+    cinema.imageUrl = uploaded.secure_url;
+    const updated = await this.cinemaRepository.save(cinema);
+    return new ApiResponse(true, 'Cập nhật ảnh rạp thành công', updated);
   }
 
   async getCinemaById(id: number): Promise<ApiResponse<Cinema>> {
@@ -281,6 +332,7 @@ export class CinemaService {
     }
 
     if (dto.address) cinema.address = dto.address.trim();
+    if (dto.city) cinema.city = dto.city;
     if (dto.phone !== undefined) cinema.phone = dto.phone?.trim();
     if (dto.email !== undefined) cinema.email = dto.email?.trim();
     const isSuspended =
@@ -386,9 +438,7 @@ export class CinemaService {
     return new ApiResponse(true, 'Lấy danh sách phòng chiếu thành công', rooms);
   }
 
-  async getRoomById(
-    roomId: number,
-  ): Promise<ApiResponse<IRoomDetailResponse>> {
+  async getRoomById(roomId: number): Promise<ApiResponse<IRoomDetailResponse>> {
     const room = await this.roomRepository.findOne({
       where: { id: roomId },
       relations: ['cinema', 'seats'],

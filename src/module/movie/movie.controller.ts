@@ -15,10 +15,8 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
-import multer from 'multer';
+import { imageUploadOptions } from '../../core/common/upload/image-upload.options';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
-import { CustomException } from '../../core/exceptions/custom.exception';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
@@ -31,33 +29,6 @@ import {
 import { Movie } from './entities/movie.entity';
 import { IMovieListItemResponse, MovieService } from './movie.service';
 
-const MAX_POSTER_SIZE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_POSTER_MIMES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-]);
-
-const posterUploadOptions: MulterOptions = {
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_POSTER_SIZE_BYTES },
-  fileFilter: (_req, file, callback) => {
-    if (!ALLOWED_POSTER_MIMES.has(file.mimetype)) {
-      callback(
-        new CustomException(
-          HttpStatus.BAD_REQUEST,
-          'INVALID_IMAGE_FILE',
-          'Poster chỉ hỗ trợ định dạng JPEG, PNG, WEBP hoặc GIF',
-        ),
-        false,
-      );
-      return;
-    }
-    callback(null, true);
-  },
-};
-
 @Controller('movies')
 export class MovieController {
   constructor(private readonly movieService: MovieService) {}
@@ -65,7 +36,7 @@ export class MovieController {
   @Post('create-movie')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN)
-  @UseInterceptors(FileInterceptor('poster', posterUploadOptions))
+  @UseInterceptors(FileInterceptor('poster', imageUploadOptions))
   @HttpCode(HttpStatus.CREATED)
   async createMovie(
     @Body() request: CreateMovieRequestDto,
@@ -77,7 +48,7 @@ export class MovieController {
   @Put('update-movie/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN)
-  @UseInterceptors(FileInterceptor('poster', posterUploadOptions))
+  @UseInterceptors(FileInterceptor('poster', imageUploadOptions))
   @HttpCode(HttpStatus.OK)
   async updateMovie(
     @Param('id', ParseIntPipe) id: number,
@@ -95,6 +66,12 @@ export class MovieController {
     @Param('id', ParseIntPipe) id: number,
   ): Promise<ApiResponse<null>> {
     return this.movieService.deleteMovie(id);
+  }
+
+  @Get('genres')
+  @HttpCode(HttpStatus.OK)
+  async getPublicGenres(): Promise<ApiResponse<string[]>> {
+    return this.movieService.getPublicGenres();
   }
 
   @Get('get-movie/:id')

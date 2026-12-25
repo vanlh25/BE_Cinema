@@ -205,7 +205,7 @@ export class AuthService {
     const newUser = this.userRepository.create({
       email: normalizedEmail,
       password: hashedPassword,
-      fullName: normalizedEmail.split('@')[0],
+      fullName: registerDto.fullName,
       role: EUserRole.CUSTOMER,
       status: EUserStatus.ACTIVE,
       tokenVersion: 0,
@@ -369,11 +369,7 @@ export class AuthService {
       );
     }
 
-    if (
-      !payload.userId ||
-      !payload.jti ||
-      payload.tokenType !== 'refresh'
-    ) {
+    if (!payload.userId || !payload.jti || payload.tokenType !== 'refresh') {
       throw new CustomException(
         HttpStatus.UNAUTHORIZED,
         'INVALID_REFRESH_TOKEN',

@@ -10,3 +10,11 @@ export enum EMovieFormat {
   IMAX = 'IMAX',
 }
 
+// Phân loại phim theo độ tuổi áp dụng tại Việt Nam
+export enum EAgeRating {
+  P = 'P',
+  K = 'K',
+  T13 = 'T13',
+  T16 = 'T16',
+  T18 = 'T18',
+}

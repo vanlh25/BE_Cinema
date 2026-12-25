@@ -3,7 +3,14 @@ import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
-import { DataSource, EntityManager, In, MoreThan, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  MoreThan,
+  MoreThanOrEqual,
+  Repository,
+} from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
@@ -14,7 +21,12 @@ import {
   getStaffCinemaId,
 } from '../../core/security/roles/staff-scope';
 import { Seat } from '../cinema/entities/seat.entity';
-import { ERoomType, ESeatStatus, ECinemaStatus, ERoomStatus } from '../cinema/enums/cinema.enum';
+import {
+  ERoomType,
+  ESeatStatus,
+  ECinemaStatus,
+  ERoomStatus,
+} from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
@@ -83,6 +95,34 @@ export type BookingDetail = Booking & {
   refunds: BookingRefund[];
   scheduleChange: ScheduleChange | null;
 };
+
+export interface IBookingQuote {
+  ticketTotal: number;
+  concessionTotal: number;
+  promotionDiscount: number;
+  pointsUsed: number;
+  pointsDiscount: number;
+  totalAmount: number;
+}
+
+interface IPreparedOrder {
+  uniqueSeatIds: number[];
+  showtime: Showtime;
+  seats: Seat[];
+  ticketPrice: TicketPrice;
+  ticketTotal: number;
+  concessionItems: IComputedConcessionItem[];
+  concessionTotal: number;
+  redeemProduct: ConcessionProduct | null;
+}
+
+interface IOrderTotals {
+  promotionId: number | undefined;
+  promotionDiscount: number;
+  pointsUsed: number;
+  pointsDiscountAmount: number;
+  totalAmount: number;
+}
 
 export interface IUpdateConcessionsResponse {
   ticketTotal: number;
@@ -373,29 +413,46 @@ export class BookingService {
   // ─── CREATE BOOKING ───────────────────────────────────────────────────
 
   /**
-   * Tạo đơn đặt vé mới sau khi xác minh khóa ghế trên Redis bằng 1 lệnh MGET
-   * và thực thi toàn bộ trừ tồn kho, tăng lượt voucher, trừ điểm tích lũy, chốt ghế trong 1 PostgreSQL Transaction.
+   * Xem trước số tiền của đơn bằng đúng các bước tính của lúc tạo đơn, nhưng chỉ đọc dữ liệu.
+   * Không khóa mã, kho hay điểm vì khách hỏi lại nhiều lần, dễ làm nghẽn đơn thật đang tạo.
    *
-   * @param userId ID khách hàng (null nếu khách vãng lai mua tại quầy)
-   * @param dto Thông tin ghế, bắp nước, mã giảm giá và điểm tích lũy
-   * @param staffId ID nhân viên bán tại quầy (nếu có)
-   * @returns Đơn đặt vé mới ở trạng thái PENDING kèm hạn thanh toán 5 phút
-   * @throws CustomException (409) Khi khách còn một đơn online đang chờ thanh toán
+   * @param userId Khách đang giữ ghế
+   * @param dto Ghế, bắp nước, mã giảm giá và điểm muốn dùng
+   * @throws CustomException Cùng các lỗi như khi tạo đơn, ví dụ mã hết hạn hoặc thiếu điểm
    */
-  async createBooking(
+  async quoteBooking(
+    userId: number,
+    dto: CreateBookingDto,
+  ): Promise<ApiResponse<IBookingQuote>> {
+    const order = await this.prepareOrder(userId, userId, dto);
+    const totals = await this.applyOrderDiscounts(
+      this.dataSource.manager,
+      userId,
+      dto,
+      order,
+      new Date(),
+      true,
+    );
+    return new ApiResponse(true, 'Tính tiền đơn thành công', {
+      ticketTotal: order.ticketTotal,
+      concessionTotal: order.concessionTotal,
+      // Mã giảm nhiều hơn giá trị đơn thì chỉ tính phần thật sự được giảm
+      promotionDiscount: Math.min(
+        totals.promotionDiscount,
+        order.ticketTotal + order.concessionTotal,
+      ),
+      pointsUsed: totals.pointsUsed,
+      pointsDiscount: totals.pointsDiscountAmount,
+      totalAmount: totals.totalAmount,
+    });
+  }
+
+  /** Xác minh ghế đang giữ và tính tiền trước ưu đãi, chưa thay đổi dữ liệu nào. */
+  private async prepareOrder(
+    holderId: number,
     userId: number | null,
     dto: CreateBookingDto,
-    staffId?: number,
-  ): Promise<ApiResponse<Booking>> {
-    const holderId = staffId ?? userId;
-    if (!holderId) {
-      throw new CustomException(
-        HttpStatus.UNAUTHORIZED,
-        'UNAUTHORIZED',
-        'Không xác định được người giữ ghế',
-      );
-    }
-
+  ): Promise<IPreparedOrder> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
 
     // Bước 1: Kiểm tra chủ sở hữu toàn bộ ghế trong 1 round-trip MGET tới Redis
@@ -478,6 +535,130 @@ export class BookingService {
       0,
     );
 
+    return {
+      uniqueSeatIds,
+      showtime,
+      seats,
+      ticketPrice,
+      ticketTotal,
+      concessionItems,
+      concessionTotal,
+      redeemProduct,
+    };
+  }
+
+  /**
+   * Tính ưu đãi của đơn. Khi tạo đơn thì tăng lượt mã, trừ kho và trừ điểm trong transaction của nơi gọi;
+   * khi xem trước (isPreview) thì chỉ kiểm tra cùng điều kiện, không ghi gì.
+   */
+  private async applyOrderDiscounts(
+    manager: EntityManager,
+    userId: number | null,
+    dto: CreateBookingDto,
+    order: IPreparedOrder,
+    now: Date,
+    isPreview = false,
+  ): Promise<IOrderTotals> {
+    const subtotal = order.ticketTotal + order.concessionTotal;
+
+    // 5a. Áp mã khuyến mãi nếu khách nhập (kiểm tra ngày VN, ràng buộc phim và tăng usedCount atomic)
+    let promotionDiscount = 0;
+    let promotionId: number | undefined;
+
+    if (dto.promotionCode && dto.promotionCode.trim().length > 0) {
+      const promoResult = await this.applyPromotionInTransaction(
+        manager,
+        dto.promotionCode.trim(),
+        order.showtime.movieId,
+        subtotal,
+        now,
+        userId,
+        isPreview,
+      );
+      promotionId = promoResult.promotionId;
+      promotionDiscount = promoResult.discountAmount;
+    }
+
+    // 5b. Trừ tồn kho bắp nước atomic theo thứ tự productId tăng dần để chống deadlock và overselling
+    await this.deductConcessionStocksInTransaction(
+      manager,
+      order.concessionItems,
+      isPreview,
+    );
+
+    // 5c. Khóa dòng User và trừ điểm tích lũy atomic (có quote ngoặc kép "loyaltyPoints" chuẩn PostgreSQL)
+    let pointsDiscountAmount = 0;
+    let pointsUsed = 0;
+    if (
+      userId &&
+      (order.redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))
+    ) {
+      const loyaltyResult = await this.deductLoyaltyPointsInTransaction(
+        manager,
+        userId,
+        subtotal,
+        order.redeemProduct,
+        dto.pointsToUse ?? 0,
+        isPreview,
+      );
+      pointsUsed = loyaltyResult.pointsUsed;
+      pointsDiscountAmount = loyaltyResult.pointsDiscountAmount;
+    } else if (userId) {
+      const existingUser = await manager.findOne(User, {
+        where: { id: userId },
+        select: ['id'],
+      });
+      if (!existingUser) {
+        throw new CustomException(
+          HttpStatus.NOT_FOUND,
+          'USER_NOT_FOUND',
+          'Không tìm thấy tài khoản khách hàng',
+        );
+      }
+    }
+
+    const totalAmount = Math.max(
+      subtotal - promotionDiscount - pointsDiscountAmount,
+      0,
+    );
+    return {
+      promotionId,
+      promotionDiscount,
+      pointsUsed,
+      pointsDiscountAmount,
+      totalAmount,
+    };
+  }
+
+  /**
+   * Tạo đơn đặt vé mới sau khi xác minh khóa ghế trên Redis bằng 1 lệnh MGET
+   * và thực thi toàn bộ trừ tồn kho, tăng lượt voucher, trừ điểm tích lũy, chốt ghế trong 1 PostgreSQL Transaction.
+   *
+   * @param userId ID khách hàng (null nếu khách vãng lai mua tại quầy)
+   * @param dto Thông tin ghế, bắp nước, mã giảm giá và điểm tích lũy
+   * @param staffId ID nhân viên bán tại quầy (nếu có)
+   * @returns Đơn đặt vé mới ở trạng thái PENDING kèm hạn thanh toán 5 phút
+   * @throws CustomException (409) Khi khách còn một đơn online đang chờ thanh toán
+   */
+  async createBooking(
+    userId: number | null,
+    dto: CreateBookingDto,
+    staffId?: number,
+  ): Promise<ApiResponse<Booking>> {
+    const holderId = staffId ?? userId;
+    if (!holderId) {
+      throw new CustomException(
+        HttpStatus.UNAUTHORIZED,
+        'UNAUTHORIZED',
+        'Không xác định được người giữ ghế',
+      );
+    }
+
+    // Bước 1-4: Kiểm tra ghế đang giữ và tính tiền trước ưu đãi từ database
+    const order = await this.prepareOrder(holderId, userId, dto);
+    const { uniqueSeatIds, showtime, seats, ticketPrice, concessionItems } =
+      order;
+
     const now = new Date();
     const expiredAt = new Date(now.getTime() + SEAT_HOLD_DURATION_MS);
     const bookingCode = this.generateBookingCode();
@@ -501,59 +682,17 @@ export class BookingService {
         await this.assertNoPendingOrder(queryRunner.manager, userId);
       }
 
-      // 5a. Áp mã khuyến mãi nếu khách nhập (kiểm tra ngày VN, ràng buộc phim và tăng usedCount atomic)
-      let promotionDiscount = 0;
-      let promotionId: number | undefined;
-
-      if (dto.promotionCode && dto.promotionCode.trim().length > 0) {
-        const promoResult = await this.applyPromotionInTransaction(
-          queryRunner.manager,
-          dto.promotionCode.trim(),
-          showtime.movieId,
-          ticketTotal + concessionTotal,
-          now,
-          userId,
-        );
-        promotionId = promoResult.promotionId;
-        promotionDiscount = promoResult.discountAmount;
-      }
-
-      // 5b. Trừ tồn kho bắp nước atomic theo thứ tự productId tăng dần để chống deadlock và overselling
-      await this.deductConcessionStocksInTransaction(
+      // 5a-5c. Áp mã khuyến mãi, trừ kho bắp nước, trừ điểm và chốt tổng tiền
+      const totals = await this.applyOrderDiscounts(
         queryRunner.manager,
-        concessionItems,
+        userId,
+        dto,
+        order,
+        now,
       );
-
-      // 5c. Khóa dòng User và trừ điểm tích lũy atomic (có quote ngoặc kép "loyaltyPoints" chuẩn PostgreSQL)
-      let pointsDiscountAmount = 0;
-      if (userId && (redeemProduct || (dto.pointsToUse && dto.pointsToUse > 0))) {
-        const loyaltyResult = await this.deductLoyaltyPointsInTransaction(
-          queryRunner.manager,
-          userId,
-          ticketTotal + concessionTotal,
-          redeemProduct,
-          dto.pointsToUse ?? 0,
-        );
-        finalPointsUsed = loyaltyResult.pointsUsed;
-        pointsDiscountAmount = loyaltyResult.pointsDiscountAmount;
-      } else if (userId) {
-        const existingUser = await queryRunner.manager.findOne(User, {
-          where: { id: userId },
-          select: ['id'],
-        });
-        if (!existingUser) {
-          throw new CustomException(
-            HttpStatus.NOT_FOUND,
-            'USER_NOT_FOUND',
-            'Không tìm thấy tài khoản khách hàng',
-          );
-        }
-      }
-
-      finalTotalAmount = Math.max(
-        ticketTotal + concessionTotal - promotionDiscount - pointsDiscountAmount,
-        0,
-      );
+      const { promotionId, promotionDiscount, pointsDiscountAmount } = totals;
+      finalPointsUsed = totals.pointsUsed;
+      finalTotalAmount = totals.totalAmount;
 
       // 5d. Tạo bản ghi Booking ở trạng thái PENDING
       const bookingEntity = queryRunner.manager.create(Booking, {
@@ -647,7 +786,12 @@ export class BookingService {
 
     const fullBooking = await this.bookingRepository.findOne({
       where: { id: savedBookingId },
-      relations: ['bookingConcessions', 'bookingConcessions.product', 'seatHolds', 'seatHolds.seat'],
+      relations: [
+        'bookingConcessions',
+        'bookingConcessions.product',
+        'seatHolds',
+        'seatHolds.seat',
+      ],
     });
 
     await this.broadcastSeatUpdate(dto.showtimeId);
@@ -920,13 +1064,25 @@ export class BookingService {
   ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
     const now = new Date();
     const holds = await this.seatHoldRepository.find({
-      where: { showtimeId, userId, status: ESeatHoldStatus.HOLDING, expiredAt: MoreThan(now) },
+      where: {
+        showtimeId,
+        userId,
+        status: ESeatHoldStatus.HOLDING,
+        expiredAt: MoreThan(now),
+      },
       select: ['seatId', 'expiredAt'],
       order: { expiredAt: 'ASC', seatId: 'ASC' },
     });
     // Một bản ghi DB còn hạn chưa đủ: khóa Redis có thể đã mất hoặc đổi chủ.
-    const holders = await this.redisService.getSeatHolders(showtimeId, holds.map((hold) => hold.seatId));
-    const activeHolds = holds.filter((hold) => holders.get(hold.seatId) === userId && hold.expiredAt.getTime() > Date.now());
+    const holders = await this.redisService.getSeatHolders(
+      showtimeId,
+      holds.map((hold) => hold.seatId),
+    );
+    const activeHolds = holds.filter(
+      (hold) =>
+        holders.get(hold.seatId) === userId &&
+        hold.expiredAt.getTime() > Date.now(),
+    );
 
     return new ApiResponse(true, 'Đã kiểm tra phiên giữ ghế', {
       seatIds: activeHolds.map((hold) => hold.seatId),
@@ -1008,17 +1164,12 @@ export class BookingService {
     }
 
     const [bookings, totalItems] = await builder.getManyAndCount();
-    return new ApiResponse(
-      true,
-      'Lấy danh sách đặt vé thành công',
-      bookings,
-      {
-        page,
-        pageSize,
-        totalItems,
-        totalPages: Math.ceil(totalItems / pageSize),
-      },
-    );
+    return new ApiResponse(true, 'Lấy danh sách đặt vé thành công', bookings, {
+      page,
+      pageSize,
+      totalItems,
+      totalPages: Math.ceil(totalItems / pageSize),
+    });
   }
 
   async getUserBookingHistory(
@@ -1049,12 +1200,12 @@ export class BookingService {
     });
 
     const totalPages = Math.ceil(totalItems / pageSize);
-    return new ApiResponse(
-      true,
-      'Lấy lịch sử đặt vé thành công',
-      bookings,
-      { page, pageSize, totalItems, totalPages },
-    );
+    return new ApiResponse(true, 'Lấy lịch sử đặt vé thành công', bookings, {
+      page,
+      pageSize,
+      totalItems,
+      totalPages,
+    });
   }
 
   // ─── UPDATE CONCESSIONS ON PENDING BOOKING ────────────────────────────
@@ -1423,7 +1574,9 @@ export class BookingService {
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
-  private async validateBookableShowtime(showtimeId: number): Promise<Showtime> {
+  private async validateBookableShowtime(
+    showtimeId: number,
+  ): Promise<Showtime> {
     const showtime = await this.showtimeRepository.findOne({
       where: { id: showtimeId },
       relations: ['room', 'room.cinema', 'movie'],
@@ -1668,6 +1821,7 @@ export class BookingService {
     subtotal: number,
     now: Date,
     userId?: number | null,
+    isPreview = false,
   ): Promise<{ promotionId: number; discountAmount: number }> {
     const promotion = await manager.findOne(Promotion, {
       where: { code },
@@ -1700,18 +1854,23 @@ export class BookingService {
       );
     }
 
-    // Tăng usedCount nguyên tử kèm điều kiện biên maxUsage chống race condition vượt hạn mức
-    const updateRes = await manager
-      .createQueryBuilder()
-      .update(Promotion)
-      .set({ usedCount: () => '"usedCount" + 1' })
-      .where(
-        'id = :id AND "isActive" = true AND ("maxUsage" IS NULL OR "usedCount" < "maxUsage")',
-        { id: promotion.id },
-      )
-      .execute();
+    let hasUsageLeft =
+      promotion.maxUsage === null || promotion.usedCount < promotion.maxUsage;
+    if (!isPreview) {
+      // Tăng usedCount nguyên tử kèm điều kiện biên maxUsage chống race condition vượt hạn mức
+      const updateRes = await manager
+        .createQueryBuilder()
+        .update(Promotion)
+        .set({ usedCount: () => '"usedCount" + 1' })
+        .where(
+          'id = :id AND "isActive" = true AND ("maxUsage" IS NULL OR "usedCount" < "maxUsage")',
+          { id: promotion.id },
+        )
+        .execute();
+      hasUsageLeft = updateRes.affected === 1;
+    }
 
-    if (updateRes.affected !== 1) {
+    if (!hasUsageLeft) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'PROMOTION_EXHAUSTED',
@@ -1749,6 +1908,7 @@ export class BookingService {
   private async deductConcessionStocksInTransaction(
     manager: EntityManager,
     items: IComputedConcessionItem[],
+    isPreview: boolean,
   ): Promise<void> {
     if (items.length === 0) {
       return;
@@ -1758,17 +1918,17 @@ export class BookingService {
     const sortedItems = [...items].sort((a, b) => a.productId - b.productId);
 
     for (const item of sortedItems) {
-      const updateRes = await manager
-        .createQueryBuilder()
-        .update(ConcessionProduct)
-        .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-        .where(
-          'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
-          { id: item.productId, qty: item.quantity },
-        )
-        .execute();
+      const hasStock = isPreview
+        ? await manager.exists(ConcessionProduct, {
+            where: {
+              id: item.productId,
+              isActive: true,
+              stockQuantity: MoreThanOrEqual(item.quantity),
+            },
+          })
+        : await this.deductStock(manager, item);
 
-      if (updateRes.affected !== 1) {
+      if (!hasStock) {
         throw new CustomException(
           HttpStatus.BAD_REQUEST,
           'INSUFFICIENT_CONCESSION_STOCK',
@@ -1776,6 +1936,23 @@ export class BookingService {
         );
       }
     }
+  }
+
+  /** Trừ kho nguyên tử, trả false khi không còn đủ hàng. */
+  private async deductStock(
+    manager: EntityManager,
+    item: IComputedConcessionItem,
+  ): Promise<boolean> {
+    const updateRes = await manager
+      .createQueryBuilder()
+      .update(ConcessionProduct)
+      .set({ stockQuantity: () => '"stockQuantity" - :qty' })
+      .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
+        id: item.productId,
+        qty: item.quantity,
+      })
+      .execute();
+    return updateRes.affected === 1;
   }
 
   private async restoreConcessionStocksInTransaction(
@@ -1831,10 +2008,10 @@ export class BookingService {
           .createQueryBuilder()
           .update(ConcessionProduct)
           .set({ stockQuantity: () => '"stockQuantity" - :qty' })
-          .where(
-            'id = :id AND "isActive" = true AND "stockQuantity" >= :qty',
-            { id: productId, qty: entry.delta },
-          )
+          .where('id = :id AND "isActive" = true AND "stockQuantity" >= :qty', {
+            id: productId,
+            qty: entry.delta,
+          })
           .execute();
         if (deductRes.affected !== 1) {
           throw new CustomException(
@@ -1883,10 +2060,11 @@ export class BookingService {
     subtotal: number,
     redeemProduct: ConcessionProduct | null,
     requestedPoints: number,
+    isPreview: boolean,
   ): Promise<{ pointsUsed: number; pointsDiscountAmount: number }> {
     const lockedUser = await manager.findOne(User, {
       where: { id: userId },
-      lock: { mode: 'pessimistic_write' },
+      ...(!isPreview && { lock: { mode: 'pessimistic_write' } }),
     });
 
     if (!lockedUser) {
@@ -1928,7 +2106,7 @@ export class BookingService {
       ));
     }
 
-    if (pointsUsed > 0) {
+    if (pointsUsed > 0 && !isPreview) {
       const updateRes = await manager
         .createQueryBuilder()
         .update(User)

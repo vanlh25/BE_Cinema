@@ -36,7 +36,14 @@ import {
   UpdateShowtimeDto,
 } from './dto/showtime.dto';
 import { Showtime } from './entities/showtime.entity';
-import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
+import {
+  ELanguageVersion,
+  EShowtimeStatus,
+} from './enums/EShowTimeStatus.enum';
+import {
+  ScheduledShowtime,
+  ShowtimeAvailabilityService,
+} from './showtime-availability.service';
 import { ShowtimeImpactService } from './showtime-impact.service';
 import { toDateOnly, vietnamToday } from './utils/vietnam-day';
 
@@ -69,6 +76,7 @@ export interface IShowtimeDetailResponse {
   format: EMovieFormat;
   status: EShowtimeStatus;
   isEarlyScreening: boolean;
+  languageVersion: ELanguageVersion;
   createdAt: Date;
   updatedAt: Date;
   movie: Movie;
@@ -104,6 +112,7 @@ const MAX_BULK_CREATE_DAYS = 31;
 const DEFAULT_SCHEDULE_WINDOW_DAYS = 14;
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
+const VIETNAMESE_LANGUAGE = 'Tiếng Việt';
 
 // Mã lỗi PostgreSQL khi vi phạm ràng buộc EXCLUDE
 const PG_EXCLUSION_VIOLATION = '23P01';
@@ -128,6 +137,7 @@ export class ShowtimeService {
     private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
     private readonly impactService: ShowtimeImpactService,
+    private readonly availabilityService: ShowtimeAvailabilityService,
   ) {}
 
   private calculateTimeSlots(
@@ -206,7 +216,8 @@ export class ShowtimeService {
     this.assertMovieCanReopen(movie, dto.isConfirmed);
 
     const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
-    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
+    const postBuffer =
+      dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const publicStart = new Date(dto.publicStartTime);
 
     const isEarlyScreening = this.assertStartTimeAllowed(
@@ -249,6 +260,7 @@ export class ShowtimeService {
       preShowMinutes: preShow,
       postMovieBufferMinutes: postBuffer,
       isEarlyScreening,
+      languageVersion: dto.languageVersion ?? this.defaultLanguage(movie),
     });
 
     const saved = await this.rejectOverlap(() =>
@@ -380,7 +392,8 @@ export class ShowtimeService {
 
     // Bước 4: Quét các ngày & khung giờ theo múi giờ Việt Nam, xếp phòng không trùng lịch ngay trên bộ nhớ
     const preShow = dto.preShowMinutes ?? DEFAULT_PRE_SHOW_MINUTES;
-    const postBuffer = dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
+    const postBuffer =
+      dto.postMovieBufferMinutes ?? DEFAULT_POST_BUFFER_MINUTES;
     const screeningEndLimit = movie.screeningEndDate
       ? this.parseDateEndVN(movie.screeningEndDate)
       : null;
@@ -467,6 +480,8 @@ export class ShowtimeService {
               preShowMinutes: preShow,
               postMovieBufferMinutes: postBuffer,
               isEarlyScreening,
+              languageVersion:
+                dto.languageVersion ?? this.defaultLanguage(movie),
             }),
           );
         } else {
@@ -504,9 +519,7 @@ export class ShowtimeService {
     });
   }
 
-  async findAll(
-    query: GetShowtimesQueryDto,
-  ): Promise<ApiResponse<Showtime[]>> {
+  async findAll(query: GetShowtimesQueryDto): Promise<ApiResponse<Showtime[]>> {
     const { page, pageSize, movieId, cinemaId, status, date } = query;
     const skip = (page - 1) * pageSize;
 
@@ -642,6 +655,7 @@ export class ShowtimeService {
       format: showtime.format,
       status: showtime.status,
       isEarlyScreening: showtime.isEarlyScreening,
+      languageVersion: showtime.languageVersion,
       createdAt: showtime.createdAt,
       updatedAt: showtime.updatedAt,
       movie: showtime.movie,
@@ -690,8 +704,7 @@ export class ShowtimeService {
     const isCancelled =
       dto.status === EShowtimeStatus.CANCELLED &&
       showtime.status !== EShowtimeStatus.CANCELLED;
-    const isTimeChanged =
-      newPublicStart.getTime() !== oldPublicStart.getTime();
+    const isTimeChanged = newPublicStart.getTime() !== oldPublicStart.getTime();
     this.assertCanChange(showtime, dto.status, isTimeChanged, newPublicStart);
 
     if (dto.format !== undefined && dto.format !== showtime.format) {
@@ -748,6 +761,9 @@ export class ShowtimeService {
     showtime.postMovieBufferMinutes = newPostBuffer;
     if (dto.format !== undefined) showtime.format = dto.format;
     if (dto.status !== undefined) showtime.status = dto.status;
+    if (dto.languageVersion !== undefined) {
+      showtime.languageVersion = dto.languageVersion;
+    }
 
     const updated = await this.rejectOverlap(() =>
       this.dataSource.transaction(async (manager) => {
@@ -811,7 +827,7 @@ export class ShowtimeService {
 
   async getByMovieId(
     movieId: number,
-  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
+  ): Promise<ApiResponse<Record<string, ScheduledShowtime[]>>> {
     const now = new Date();
     const windowEnd = new Date(
       now.getTime() + DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000,
@@ -823,9 +839,14 @@ export class ShowtimeService {
       .innerJoin('showtime.movie', 'movie', 'movie.status != :stopped', {
         stopped: EMovieStatus.STOPPED,
       })
-      .innerJoinAndSelect('showtime.room', 'room', 'room.status = :roomActive', {
-        roomActive: ERoomStatus.ACTIVE,
-      })
+      .innerJoinAndSelect(
+        'showtime.room',
+        'room',
+        'room.status = :roomActive',
+        {
+          roomActive: ERoomStatus.ACTIVE,
+        },
+      )
       .innerJoinAndSelect(
         'room.cinema',
         'cinema',
@@ -844,7 +865,7 @@ export class ShowtimeService {
     return new ApiResponse(
       true,
       'Lấy suất chiếu theo phim thành công',
-      this.groupByDateVN(showtimes),
+      this.groupByDateVN(await this.availabilityService.attach(showtimes)),
     );
   }
 
@@ -855,12 +876,14 @@ export class ShowtimeService {
   async getByCinemaId(
     cinemaId: number,
     query?: GetCinemaShowtimesQueryDto,
-  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
+  ): Promise<ApiResponse<Record<string, ScheduledShowtime[]>>> {
     const now = new Date();
     const fromBound = query?.fromDate
       ? this.parseDateStartVN(query.fromDate)
       : query?.includePast
-        ? new Date(now.getTime() - DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000)
+        ? new Date(
+            now.getTime() - DEFAULT_SCHEDULE_WINDOW_DAYS * 24 * 3600 * 1000,
+          )
         : now;
     const toBound = query?.toDate
       ? this.parseDateEndVN(query.toDate)
@@ -907,7 +930,7 @@ export class ShowtimeService {
     return new ApiResponse(
       true,
       'Lấy suất chiếu theo rạp thành công',
-      this.groupByDateVN(showtimes),
+      this.groupByDateVN(await this.availabilityService.attach(showtimes)),
     );
   }
 
@@ -943,6 +966,13 @@ export class ShowtimeService {
       );
     }
     return isEarly;
+  }
+
+  /** Phim Việt chiếu nguyên bản, phim nước ngoài mặc định có phụ đề. */
+  private defaultLanguage(movie: Movie): ELanguageVersion {
+    return movie.language?.trim() === VIETNAMESE_LANGUAGE
+      ? ELanguageVersion.ORIGINAL
+      : ELanguageVersion.SUBTITLED;
   }
 
   private assertCinemaActive(cinema: Cinema | undefined): void {
@@ -1145,7 +1175,9 @@ export class ShowtimeService {
    * Gom nhóm suất chiếu theo ngày lịch Việt Nam (YYYY-MM-DD, Asia/Ho_Chi_Minh)
    * tránh lệch suất chiếu 00:00–06:59 sang ngày hôm trước như khi dùng toISOString().
    */
-  private groupByDateVN(showtimes: Showtime[]): Record<string, Showtime[]> {
+  private groupByDateVN(
+    showtimes: ScheduledShowtime[],
+  ): Record<string, ScheduledShowtime[]> {
     const formatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: VIETNAM_TIMEZONE,
       year: 'numeric',
@@ -1153,7 +1185,7 @@ export class ShowtimeService {
       day: '2-digit',
     });
 
-    const grouped: Record<string, Showtime[]> = {};
+    const grouped: Record<string, ScheduledShowtime[]> = {};
     for (const showtime of showtimes) {
       const dateKey = formatter.format(new Date(showtime.publicStartTime));
       if (!grouped[dateKey]) {

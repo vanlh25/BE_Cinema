@@ -124,7 +124,10 @@ export class SeatGateway
     client.data.joinedShowtimes = joined;
 
     // Giới hạn số lượng room mỗi kết nối có thể tham gia đồng thời để chống lạm dụng tài nguyên
-    if (!joined.has(showtimeId) && joined.size >= MAX_SHOWTIME_ROOMS_PER_CLIENT) {
+    if (
+      !joined.has(showtimeId) &&
+      joined.size >= MAX_SHOWTIME_ROOMS_PER_CLIENT
+    ) {
       const oldestShowtimeId = joined.values().next().value;
       if (oldestShowtimeId !== undefined) {
         await client.leave(this.getRoomName(oldestShowtimeId));

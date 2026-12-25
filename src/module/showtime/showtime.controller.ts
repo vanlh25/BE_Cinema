@@ -25,6 +25,7 @@ import {
   UpdateShowtimeDto,
 } from './dto/showtime.dto';
 import { Showtime } from './entities/showtime.entity';
+import { ScheduledShowtime } from './showtime-availability.service';
 import {
   IBulkCreateShowtimeResponse,
   IShowtimeDetailResponse,
@@ -39,9 +40,7 @@ export class ShowtimeController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
-  async create(
-    @Body() dto: CreateShowtimeDto,
-  ): Promise<ApiResponse<Showtime>> {
+  async create(@Body() dto: CreateShowtimeDto): Promise<ApiResponse<Showtime>> {
     return this.showtimeService.create(dto);
   }
 
@@ -67,7 +66,7 @@ export class ShowtimeController {
   @HttpCode(HttpStatus.OK)
   async getByMovieId(
     @Param('movieId', ParseIntPipe) movieId: number,
-  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
+  ): Promise<ApiResponse<Record<string, ScheduledShowtime[]>>> {
     return this.showtimeService.getByMovieId(movieId);
   }
 
@@ -76,7 +75,7 @@ export class ShowtimeController {
   async getByCinemaId(
     @Param('cinemaId', ParseIntPipe) cinemaId: number,
     @Query() query: GetCinemaShowtimesQueryDto,
-  ): Promise<ApiResponse<Record<string, Showtime[]>>> {
+  ): Promise<ApiResponse<Record<string, ScheduledShowtime[]>>> {
     return this.showtimeService.getByCinemaId(cinemaId, query);
   }
 

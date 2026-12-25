@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
 import { Room } from './room.entity';
 import { ECinemaStatus } from '../enums/cinema.enum';
 
@@ -12,6 +20,13 @@ export class Cinema {
 
   @Column()
   address: string;
+
+  @Index()
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  city: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  imageUrl: string | null;
 
   @Column({ nullable: true })
   phone: string;
@@ -32,4 +47,3 @@ export class Cinema {
   @OneToMany(() => Room, (room) => room.cinema)
   rooms: Room[];
 }
-

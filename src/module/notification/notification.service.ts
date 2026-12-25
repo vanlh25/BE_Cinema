@@ -133,6 +133,7 @@ export class NotificationService {
             subject: 'Mã khuyến mãi mới',
             content: `Mã giảm giá mới dành cho bạn: Nhập ${promotion.code} để được giảm ${discountText}. Nhanh tay đặt vé ngay!`,
             type: ENotificationType.PROMOTION,
+            link: '/promotions',
             isSent: true,
             sentAt: now,
           }),

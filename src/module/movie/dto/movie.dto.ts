@@ -1,9 +1,12 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsDate,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -13,10 +16,22 @@ import {
   IsBoolean,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
-import { EMovieStatus } from '../enums/movie.enum';
+import { EAgeRating, EMovieStatus } from '../enums/movie.enum';
+import { MAX_GENRES_PER_MOVIE, MOVIE_GENRES } from '../movie.constants';
 
 const MAX_MOVIE_ACTORS = 30;
 const MAX_FILTER_GENRES = 20;
+
+/** Nhận danh sách dạng lặp khóa hoặc chuỗi phân cách dấu phẩy, bỏ mục trống. */
+const toTextList = ({ value }: { value: unknown }): string[] | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const items: unknown[] = Array.isArray(value)
+    ? value
+    : String(value).split(',');
+  return items.map((item) => String(item).trim()).filter(Boolean);
+};
 
 export class GetMoviesQueryDto extends PaginationQueryDto {
   @IsOptional()
@@ -24,20 +39,19 @@ export class GetMoviesQueryDto extends PaginationQueryDto {
   sortBy?: string = 'id';
 
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => {
-    if (Array.isArray(value)) {
-      return value
-        .map((item) => String(item).trim())
-        .filter((item) => item.length > 0);
-    }
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value
-        .split(',')
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0);
-    }
-    return [];
-  })
+  @IsIn(['ASC', 'DESC'], { message: 'Chiều sắp xếp không hợp lệ' })
+  sortOrder?: 'ASC' | 'DESC' = 'DESC';
+
+  // Trang khách chỉ hiện phim đang và sắp chiếu
+  @IsOptional()
+  @Transform(
+    ({ value }: { value: unknown }) => value === true || value === 'true',
+  )
+  @IsBoolean()
+  isPublic?: boolean;
+
+  @IsOptional()
+  @Transform(toTextList)
   @IsArray()
   @ArrayMaxSize(MAX_FILTER_GENRES)
   @IsString({ each: true })
@@ -97,10 +111,18 @@ export class CreateMovieRequestDto {
   @IsDate({ message: 'Ngày kết thúc chiếu không hợp lệ' })
   screeningEndDate?: Date;
 
-  @IsString({ message: 'Thể loại phim phải là chuỗi ký tự' })
-  @IsNotEmpty({ message: 'Vui lòng nhập thể loại phim' })
-  @MaxLength(150)
-  genre: string;
+  @Transform(toTextList)
+  @IsArray({ message: 'Thể loại phải là danh sách' })
+  @ArrayMinSize(1, { message: 'Vui lòng chọn ít nhất 1 thể loại' })
+  @ArrayMaxSize(MAX_GENRES_PER_MOVIE, {
+    message: `Mỗi phim tối đa ${MAX_GENRES_PER_MOVIE} thể loại`,
+  })
+  @ArrayUnique({ message: 'Thể loại bị trùng' })
+  @IsIn(MOVIE_GENRES, {
+    each: true,
+    message: 'Thể loại không có trong danh mục',
+  })
+  genres: string[];
 
   @IsOptional()
   @IsString()
@@ -121,10 +143,8 @@ export class CreateMovieRequestDto {
   language?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'Giới hạn độ tuổi phải là số nguyên' })
-  @Min(0, { message: 'Giới hạn độ tuổi không được âm' })
-  ageLimit?: number;
+  @IsEnum(EAgeRating, { message: 'Nhãn độ tuổi không hợp lệ' })
+  ageRating?: EAgeRating;
 }
 
 export class UpdateMovieRequestDto {
@@ -174,9 +194,18 @@ export class UpdateMovieRequestDto {
   screeningEndDate?: Date | null;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(150)
-  genre?: string;
+  @Transform(toTextList)
+  @IsArray({ message: 'Thể loại phải là danh sách' })
+  @ArrayMinSize(1, { message: 'Vui lòng chọn ít nhất 1 thể loại' })
+  @ArrayMaxSize(MAX_GENRES_PER_MOVIE, {
+    message: `Mỗi phim tối đa ${MAX_GENRES_PER_MOVIE} thể loại`,
+  })
+  @ArrayUnique({ message: 'Thể loại bị trùng' })
+  @IsIn(MOVIE_GENRES, {
+    each: true,
+    message: 'Thể loại không có trong danh mục',
+  })
+  genres?: string[];
 
   @IsOptional()
   @IsString()
@@ -195,14 +224,14 @@ export class UpdateMovieRequestDto {
   language?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  ageLimit?: number;
+  @IsEnum(EAgeRating, { message: 'Nhãn độ tuổi không hợp lệ' })
+  ageRating?: EAgeRating;
 
   // Quản lý đã xem số vé bị ảnh hưởng và đồng ý tiếp tục; form có ảnh gửi giá trị dạng chuỗi
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => value === true || value === 'true')
+  @Transform(
+    ({ value }: { value: unknown }) => value === true || value === 'true',
+  )
   @IsBoolean()
   isConfirmed?: boolean;
 }
