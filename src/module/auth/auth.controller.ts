@@ -16,7 +16,8 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
 import { AuthService, IAuthResponse } from './auth.service';
-import { LoginDto } from './dto/login.dto';
+import { GoogleIdentityService } from './google-identity.service';
+import { GoogleLoginDto, LoginDto } from './dto/login.dto';
 import { SendOtpDto } from './dto/otp.dto';
 import { ChangePasswordDto, ResetPasswordDto } from './dto/password.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -30,6 +31,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly configService: ConfigService,
+    private readonly googleIdentity: GoogleIdentityService,
   ) {}
 
   @Post('login')
@@ -40,6 +42,23 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<ApiResponse<IAuthResponse>> {
     const session = await this.authService.login(loginDto);
+    this.setRefreshTokenCookie(
+      res,
+      session.refreshToken,
+      session.refreshTtlSeconds,
+    );
+    return session.response;
+  }
+
+  @Post('google')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async loginWithGoogle(
+    @Body() dto: GoogleLoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApiResponse<IAuthResponse>> {
+    const profile = await this.googleIdentity.verify(dto.credential);
+    const session = await this.authService.loginWithGoogle(profile);
     this.setRefreshTokenCookie(
       res,
       session.refreshToken,
