@@ -16,6 +16,11 @@ import { DatabaseModule } from './database/database.module';
 import { AiAdvisorModule } from './module/ai-advisor/ai-advisor.module';
 import { AuthModule } from './module/auth/auth.module';
 import { HomeModule } from './module/home/home.module';
+import { LoyaltyModule } from './module/loyalty/loyalty.module';
+import { FavoriteModule } from './module/favorite/favorite.module';
+import { ReviewModule } from './module/review/review.module';
+import { AuditModule } from './module/audit/audit.module';
+import { ContentModule } from './module/content/content.module';
 import { MovieModule } from './module/movie/movie.module';
 import { BookingModule } from './module/booking/booking.module';
 import { CinemaModule } from './module/cinema/cinema.module';
@@ -91,6 +96,11 @@ import { StatisticsModule } from './module/statistics/statistics.module';
     UsersModule,
     StatisticsModule,
     AiAdvisorModule,
+    LoyaltyModule,
+    ReviewModule,
+    FavoriteModule,
+    ContentModule,
+    AuditModule,
   ],
   controllers: [],
   providers: [
