@@ -5,8 +5,8 @@ import {
   IsString,
   Length,
   MaxLength,
-  MinLength,
 } from 'class-validator';
+import { IsNewPassword } from './new-password.decorator';
 import { Match } from './password.dto';
 
 export class RegisterDto {
@@ -26,8 +26,7 @@ export class RegisterDto {
   @Length(6, 6, { message: 'Mã OTP phải gồm đúng 6 ký tự' })
   otp: string;
 
-  @IsString({ message: 'Mật khẩu phải là chuỗi ký tự' })
-  @MinLength(6, { message: 'Mật khẩu tối thiểu 6 ký tự' })
+  @IsNewPassword()
   password: string;
 
   @IsString({ message: 'Mật khẩu xác nhận phải là chuỗi ký tự' })
