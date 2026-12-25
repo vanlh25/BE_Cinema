@@ -13,7 +13,17 @@ export enum EPaymentMethod {
   VNPAY = 'VNPAY',
   PAYPAL = 'PAYPAL',
   STRIPE = 'STRIPE',
+  // Hai cách trả tại quầy do nhân viên tự kiểm tra trên máy của rạp
+  BANK_TRANSFER = 'BANK_TRANSFER',
+  CARD = 'CARD',
 }
+
+// Cách trả chỉ dùng cho đơn bán tại quầy, không đi qua cổng thanh toán
+export const COUNTER_PAYMENT_METHODS: readonly EPaymentMethod[] = [
+  EPaymentMethod.CASH,
+  EPaymentMethod.BANK_TRANSFER,
+  EPaymentMethod.CARD,
+];
 
 export enum EPaymentChannel {
   ONLINE = 'ONLINE',
