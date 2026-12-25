@@ -151,6 +151,8 @@ export class BookingController {
   }
 
   @Post('staff/quote')
+  // Nhiều quầy dùng chung một mạng và tính lại tiền sau mỗi lần chọn món
+  @Throttle({ default: { limit: 240, ttl: 60000 } })
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
   @HttpCode(HttpStatus.OK)
