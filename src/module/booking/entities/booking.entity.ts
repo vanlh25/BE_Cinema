@@ -29,6 +29,22 @@ export class Booking {
   @Column({ nullable: true })
   userId: number;
 
+  // Người mua không có tài khoản; vẫn giữ sau khi vé được nhập vào tài khoản đăng ký sau
+  @Index()
+  @Column({ type: 'varchar', length: 66, nullable: true })
+  guestSessionId: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  guestName: string | null;
+
+  @Index()
+  @Column({ type: 'varchar', length: 15, nullable: true })
+  guestPhone: string | null;
+
+  @Index()
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  guestEmail: string | null;
+
   @Index()
   @Column({ nullable: true })
   staffId: number;
@@ -58,7 +74,11 @@ export class Booking {
   pointsUsed: number;
 
   @Index()
-  @Column({ type: 'enum', enum: EBookingStatus, default: EBookingStatus.PENDING })
+  @Column({
+    type: 'enum',
+    enum: EBookingStatus,
+    default: EBookingStatus.PENDING,
+  })
   status: EBookingStatus;
 
   @Column({ type: 'enum', enum: EBookingSource })
@@ -83,14 +103,19 @@ export class Booking {
   @JoinColumn({ name: 'showtimeId' })
   showtime: Showtime;
 
-  @ManyToOne(() => Promotion, (promotion) => promotion.bookings, { nullable: true })
+  @ManyToOne(() => Promotion, (promotion) => promotion.bookings, {
+    nullable: true,
+  })
   @JoinColumn({ name: 'promotionId' })
   promotion: Promotion;
 
   @OneToMany(() => Ticket, (ticket) => ticket.booking)
   tickets: Ticket[];
 
-  @OneToMany(() => BookingConcession, (bookingConcession) => bookingConcession.booking)
+  @OneToMany(
+    () => BookingConcession,
+    (bookingConcession) => bookingConcession.booking,
+  )
   bookingConcessions: BookingConcession[];
 
   @OneToMany(() => SeatHold, (seatHold) => seatHold.booking)
@@ -99,4 +124,3 @@ export class Booking {
   @OneToOne(() => Payment, (payment) => payment.booking)
   payment: Payment;
 }
-

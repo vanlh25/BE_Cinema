@@ -5,7 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { randomInt, randomUUID } from 'crypto';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
@@ -16,6 +16,7 @@ import {
 import { MailService } from '../mails/mail.service';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { RedisService } from '../redis/redis.service';
+import { Booking } from '../booking/entities/booking.entity';
 import { User } from '../users/entities/user.entity';
 import { EUserRole, EUserStatus } from '../users/enums/user.enum';
 import { LoginDto } from './dto/login.dto';
@@ -162,6 +163,22 @@ export class AuthService {
   }
 
   /**
+   * Lưu tài khoản mới và nhập các vé đã mua bằng cùng email khi chưa có tài khoản.
+   * Chỉ gọi sau khi OTP xác nhận đúng chủ email; vé cũ không được cộng điểm.
+   */
+  private saveUserWithGuestOrders(newUser: User): Promise<User> {
+    return this.userRepository.manager.transaction(async (manager) => {
+      const user = await manager.save(User, newUser);
+      await manager.update(
+        Booking,
+        { guestEmail: user.email, userId: IsNull() },
+        { userId: user.id },
+      );
+      return user;
+    });
+  }
+
+  /**
    * Đăng ký tài khoản khách hàng mới sau khi xác thực mã OTP lưu trên Redis.
    *
    * @param registerDto Thông tin email, mã OTP và mật khẩu đăng ký
@@ -210,7 +227,7 @@ export class AuthService {
       status: EUserStatus.ACTIVE,
       tokenVersion: 0,
     });
-    const savedUser = await this.userRepository.save(newUser);
+    const savedUser = await this.saveUserWithGuestOrders(newUser);
 
     // Bước 4: Cấp cặp token mới nhất quán với luồng login và phát thông báo chào mừng
     const { accessToken, refreshToken, refreshTtlSeconds } =

@@ -13,6 +13,7 @@ import { BookingService } from './booking.service';
 import { BookingConcession } from './entities/booking-concession.entity';
 import { Booking } from './entities/booking.entity';
 import { SeatHold } from './entities/seat-hold.entity';
+import { GuestSessionService } from './guest-session.service';
 import { SeatGateway } from './seat.gateway';
 
 @Module({
@@ -32,7 +33,7 @@ import { SeatGateway } from './seat.gateway';
     AuthModule,
   ],
   controllers: [BookingController],
-  providers: [BookingService, SeatGateway],
+  providers: [BookingService, GuestSessionService, SeatGateway],
   exports: [BookingService, SeatGateway],
 })
 export class BookingModule {}

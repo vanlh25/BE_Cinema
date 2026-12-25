@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
 import { EBookingStatus } from '../enums/booking.enum';
+import { GuestInfoDto } from './guest-info.dto';
 
 export const MAX_SEATS_PER_BOOKING = 8;
 export const MAX_CONCESSION_ITEMS = 20;
@@ -152,4 +153,17 @@ export class CreateBookingDto {
   @IsInt({ message: 'ID khách hàng phải là số nguyên' })
   @Min(1, { message: 'ID khách hàng không hợp lệ' })
   customerId?: number;
+
+  // Chỉ dùng khi người mua không đăng nhập
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => GuestInfoDto)
+  guest?: GuestInfoDto;
+}
+
+export class ClaimGuestHoldDto {
+  @Type(() => Number)
+  @IsInt({ message: 'ID suất chiếu phải là số nguyên' })
+  @Min(1, { message: 'ID suất chiếu không hợp lệ' })
+  showtimeId: number;
 }

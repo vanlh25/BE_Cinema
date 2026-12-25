@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { ENV_VARS } from '../../constants/env.constants';
 import { Injectable, Logger } from '@nestjs/common';
 import { MailerService } from '@nestjs-modules/mailer';
 import type { Attachment } from 'nodemailer/lib/mailer';
@@ -19,6 +21,8 @@ export interface IBookingConfirmationEmailPayload {
   seatLabels: string[];
   totalAmount: number;
   tickets: IBookingEmailTicketItem[];
+  // Mở lại đơn trên web khi ảnh QR trong email không hiện
+  orderPath: string;
 }
 
 export interface INoticeEmailPayload {
@@ -41,7 +45,10 @@ const QR_IMAGE_WIDTH = 220;
 export class MailService {
   private readonly logger = new Logger(MailService.name);
 
-  constructor(private readonly mailerService: MailerService) {}
+  constructor(
+    private readonly mailerService: MailerService,
+    private readonly configService: ConfigService,
+  ) {}
 
   /**
    * Gửi mã OTP xác thực 6 chữ số tới email người dùng cho đăng ký hoặc đặt lại mật khẩu.
@@ -144,7 +151,9 @@ export class MailService {
       },
     );
     const formattedTotal = payload.totalAmount.toLocaleString('vi-VN');
-    const safeSeats = payload.seatLabels.map((label) => this.escapeHtml(label)).join(', ');
+    const safeSeats = payload.seatLabels
+      .map((label) => this.escapeHtml(label))
+      .join(', ');
 
     // Bước 3: Gửi email xác nhận vé kèm toàn bộ ảnh QR đính kèm inline
     await this.mailerService.sendMail({
@@ -190,6 +199,9 @@ export class MailService {
             </p>
             ${ticketCardsHtml.join('')}
             <p style="margin: 20px 0 0 0; font-size: 13px; color: #4b5563;">
+              Không thấy mã QR? <a href="${this.escapeHtml(this.getFrontendUrl() + payload.orderPath)}" style="color: #b91c1c;">Mở vé trên CinePulse</a>
+            </p>
+            <p style="margin: 20px 0 0 0; font-size: 13px; color: #4b5563;">
               Vé đã thanh toán không hủy và không đổi được. Tiền chỉ được hoàn khi rạp hủy hoặc đổi giờ suất chiếu.
             </p>
           </div>
@@ -210,7 +222,9 @@ export class MailService {
    */
   async sendNoticeEmail(payload: INoticeEmailPayload): Promise<void> {
     const paragraphs = payload.paragraphs
-      .map((text) => `<p style="line-height: 1.6;">${this.escapeHtml(text)}</p>`)
+      .map(
+        (text) => `<p style="line-height: 1.6;">${this.escapeHtml(text)}</p>`,
+      )
       .join('');
     const details = payload.details
       .map(
@@ -243,6 +257,13 @@ export class MailService {
         </div>
       `,
     });
+  }
+
+  private getFrontendUrl(): string {
+    const raw =
+      this.configService.get<string>(ENV_VARS.FRONTEND_URL) ||
+      'http://localhost:5173';
+    return raw.split(',')[0].trim();
   }
 
   /**

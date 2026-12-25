@@ -1,5 +1,5 @@
 $kind: http-request
-name: "[GET /bookings/showtime/81/my-hold] Exception — Chưa đăng nhập không có phiên giữ ghế"
+name: "[GET /bookings/showtime/81/my-hold] Secondary — Chưa đăng nhập, chưa giữ ghế thì trả danh sách trống"
 url: "{{baseUrl}}/bookings/showtime/81/my-hold"
 method: GET
 auth:
@@ -7,11 +7,10 @@ auth:
 scripts:
   - type: afterResponse
     code: |-
-      pm.test('HTTP status is 401', () => pm.response.to.have.status(401));
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
       pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
       pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
       pm.test('Response là JSON', () => { pm.response.to.be.json; });
-      pm.test('success = false', () => pm.expect(pm.response.json().success).to.eql(false));
-      pm.test('Lỗi có code và message thân thiện', () => { const e = pm.response.json().error; pm.expect(e.code).to.be.a('string').and.not.empty; pm.expect(e.message).to.be.a('string').and.not.empty; });
+      pm.test('Chưa giữ ghế nào', () => pm.expect(pm.response.json().data).to.eql({ seatIds: [], expiredAt: null }));
     language: text/javascript
 order: 90080

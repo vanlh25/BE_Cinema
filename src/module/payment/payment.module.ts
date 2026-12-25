@@ -9,6 +9,8 @@ import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { Payment } from './entities/payment.entity';
 import { Refund } from './entities/refund.entity';
 import { ScheduleChange } from './entities/schedule-change.entity';
+import { GuestOrderController } from './guest-order.controller';
+import { GuestOrderService } from './services/guest-order.service';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
 import { RefundController } from './refund.controller';
@@ -23,12 +25,19 @@ import { VnpayService } from './services/vnpay.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Payment, PaymentTransaction, Refund, ScheduleChange, Booking, SeatHold]),
+    TypeOrmModule.forFeature([
+      Payment,
+      PaymentTransaction,
+      Refund,
+      ScheduleChange,
+      Booking,
+      SeatHold,
+    ]),
     TicketModule,
     forwardRef(() => BookingModule),
     MailModule,
   ],
-  controllers: [PaymentController, RefundController],
+  controllers: [PaymentController, RefundController, GuestOrderController],
   providers: [
     PaymentService,
     PaymentSettlementService,
@@ -39,6 +48,7 @@ import { VnpayService } from './services/vnpay.service';
     RefundService,
     RefundDeskService,
     ScheduleChangeService,
+    GuestOrderService,
   ],
   exports: [PaymentService],
 })

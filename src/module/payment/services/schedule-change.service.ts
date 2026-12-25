@@ -6,8 +6,15 @@ import { DataSource, Repository } from 'typeorm';
 import { ENV_VARS } from '../../../constants/env.constants';
 import { ApiResponse } from '../../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../../core/exceptions/custom.exception';
-import { IAuthenticatedUser } from '../../../core/security/jwt/jwt-payload.interface';
+import {
+  BookingActor,
+  isGuest,
+} from '../../../core/security/guest/booking-actor';
 import { canOperateCinema } from '../../../core/security/roles/staff-scope';
+import {
+  getBookingContact,
+  getBookingPath,
+} from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
 import {
   EBookingSource,
@@ -62,13 +69,14 @@ export class ScheduleChangeService {
     });
     for (const change of changes) {
       const { booking } = change;
-      if (!booking.user?.email) {
+      const contact = getBookingContact(booking);
+      if (!contact) {
         continue;
       }
       try {
         await this.mailService.sendNoticeEmail({
-          toEmail: booking.user.email,
-          customerName: booking.user.fullName,
+          toEmail: contact.email,
+          customerName: contact.name,
           subject: `Suất chiếu đổi giờ - đơn ${booking.bookingCode}`,
           paragraphs: [
             'Suất chiếu bạn đã mua vé vừa được đổi giờ. Bạn có thể giữ vé để xem theo giờ mới, hoặc chọn hoàn tiền.',
@@ -82,7 +90,7 @@ export class ScheduleChangeService {
           ],
           action: {
             label: 'Giữ vé hoặc hoàn tiền',
-            url: `${this.getFrontendUrl()}/account/bookings/${booking.id}`,
+            url: `${this.getFrontendUrl()}${getBookingPath(booking)}`,
           },
         });
       } catch (error) {
@@ -105,7 +113,7 @@ export class ScheduleChangeService {
    */
   async choose(
     bookingId: number,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
     action: EScheduleAction,
   ): Promise<ApiResponse<null>> {
     const isRefund = action === EScheduleAction.REFUND;
@@ -194,15 +202,18 @@ export class ScheduleChangeService {
   /** SECURITY: khách chỉ chọn cho đơn của mình; nhân viên chỉ làm thay với đơn bán tại quầy. */
   private assertCanChoose(
     booking: Booking,
-    user: IAuthenticatedUser,
+    user: BookingActor,
     cinemaId: number | undefined,
   ): void {
-    const isOwner = booking.userId === user.id;
+    // Nhân viên tạo đơn không phải người mua nên không dùng isBookingOwner
+    const isBuyer = isGuest(user)
+      ? booking.guestSessionId === user.guestSessionId
+      : booking.userId === user.id;
     const canActForCustomer =
       user.role === EUserRole.ADMIN ||
       (booking.source === EBookingSource.OFFLINE &&
         canOperateCinema(user, cinemaId));
-    if (!isOwner && !canActForCustomer) {
+    if (!isBuyer && !canActForCustomer) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',

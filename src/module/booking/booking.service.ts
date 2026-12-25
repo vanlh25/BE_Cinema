@@ -28,7 +28,7 @@ import {
   ERoomStatus,
 } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
-import { EMovieStatus } from '../movie/enums/movie.enum';
+import { EAgeRating, EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Refund } from '../payment/entities/refund.entity';
 import { ScheduleChange } from '../payment/entities/schedule-change.entity';
@@ -60,6 +60,17 @@ import {
   ESeatHoldStatus,
 } from './enums/booking.enum';
 import { SeatGateway } from './seat.gateway';
+import { GuestInfoDto } from './dto/guest-info.dto';
+import { getSeatLockOwner, isBookingOwner } from './utils/booking-owner';
+import {
+  BookingActor,
+  IGuestActor,
+  isGuest,
+  SeatOwner,
+  seatOwnerWhere,
+  toSeatOwner,
+} from '../../core/security/guest/booking-actor';
+import { Movie } from '../movie/entities/movie.entity';
 
 export interface IHoldSeatsResponse {
   showtimeId: number;
@@ -192,17 +203,17 @@ export class BookingService {
   /**
    * Giữ ghế tạm thời trong 5 phút bằng Lua script atomic trên Redis kết hợp kiểm tra ghế đã bán ở PostgreSQL.
    *
-   * @param userId ID người thực hiện giữ ghế (khách hàng hoặc nhân viên quầy)
+   * @param owner Người giữ ghế: ID tài khoản hoặc phiên khách
    * @param dto Thông tin suất chiếu và danh sách ghế cần giữ
    * @returns Danh sách ghế đã giữ kèm mốc thời gian hết hạn
    * @throws CustomException (400/404/409) Khi suất chiếu không khả dụng, ghế sai phòng/bảo trì hoặc ghế đã bị giữ/bán
    */
   async holdSeats(
-    userId: number,
+    owner: SeatOwner,
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
     // Khóa theo khách + suất chiếu để hai request song song không cùng vượt qua giới hạn ghế
-    const lockKey = `seat-hold:${dto.showtimeId}:${userId}`;
+    const lockKey = `seat-hold:${dto.showtimeId}:${owner}`;
     const lockToken = randomUUID();
     const isLocked = await this.redisService.acquireLock(
       lockKey,
@@ -218,8 +229,8 @@ export class BookingService {
     }
 
     try {
-      await this.assertSeatHoldLimit(userId, dto);
-      return await this.lockAndSaveSeats(userId, dto);
+      await this.assertSeatHoldLimit(owner, dto);
+      return await this.lockAndSaveSeats(owner, dto);
     } finally {
       await this.redisService.releaseLock(lockKey, lockToken);
     }
@@ -231,7 +242,7 @@ export class BookingService {
    * @throws CustomException (409) Khi tổng ghế đang giữ vượt quá MAX_SEATS_PER_BOOKING
    */
   private async assertSeatHoldLimit(
-    userId: number,
+    owner: SeatOwner,
     dto: HoldSeatsDto,
   ): Promise<void> {
     const now = new Date();
@@ -239,14 +250,14 @@ export class BookingService {
       where: [
         {
           showtimeId: dto.showtimeId,
-          userId,
+          ...seatOwnerWhere(owner),
           status: ESeatHoldStatus.HOLDING,
           expiredAt: MoreThan(now),
         },
         // Ghế của đơn online chưa trả tiền vẫn đang chiếm chỗ; đơn tại quầy không tính cho nhân viên
         {
           showtimeId: dto.showtimeId,
-          userId,
+          ...seatOwnerWhere(owner),
           status: ESeatHoldStatus.CONFIRMED,
           booking: {
             status: EBookingStatus.PENDING,
@@ -270,7 +281,7 @@ export class BookingService {
   }
 
   private async lockAndSaveSeats(
-    userId: number,
+    owner: SeatOwner,
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
@@ -319,7 +330,7 @@ export class BookingService {
     const lockResult = await this.redisService.holdSeatsAtomic(
       dto.showtimeId,
       uniqueSeatIds,
-      userId,
+      owner,
       SEAT_HOLD_TTL_SECONDS,
     );
 
@@ -348,7 +359,7 @@ export class BookingService {
           manager.create(SeatHold, {
             showtimeId: dto.showtimeId,
             seatId,
-            userId,
+            ...seatOwnerWhere(owner),
             heldAt: now,
             expiredAt,
             status: ESeatHoldStatus.HOLDING,
@@ -361,7 +372,7 @@ export class BookingService {
       await this.redisService.releaseSeatsByOwner(
         dto.showtimeId,
         uniqueSeatIds,
-        userId,
+        owner,
       );
       this.logger.error(
         `Không thể lưu SeatHold cho suất chiếu #${dto.showtimeId}`,
@@ -387,23 +398,23 @@ export class BookingService {
    * Chủ động nhả các ghế đang HOLDING thuộc chính người dùng khi bỏ chọn hoặc thoát màn hình.
    */
   async releaseSeats(
-    userId: number,
+    owner: SeatOwner,
     dto: ReleaseSeatsDto,
   ): Promise<ApiResponse<null>> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
 
-    // Chỉ xóa bản ghi HOLDING thuộc chính userId, tuyệt đối không động tới ghế đã CONFIRMED hoặc của người khác
+    // Chỉ xóa bản ghi HOLDING của chính người giữ, tuyệt đối không động tới ghế đã CONFIRMED hoặc của người khác
     await this.seatHoldRepository.delete({
       showtimeId: dto.showtimeId,
       seatId: In(uniqueSeatIds),
-      userId,
+      ...seatOwnerWhere(owner),
       status: ESeatHoldStatus.HOLDING,
     });
 
     await this.redisService.releaseSeatsByOwner(
       dto.showtimeId,
       uniqueSeatIds,
-      userId,
+      owner,
     );
 
     await this.broadcastSeatUpdate(dto.showtimeId);
@@ -416,15 +427,19 @@ export class BookingService {
    * Xem trước số tiền của đơn bằng đúng các bước tính của lúc tạo đơn, nhưng chỉ đọc dữ liệu.
    * Không khóa mã, kho hay điểm vì khách hỏi lại nhiều lần, dễ làm nghẽn đơn thật đang tạo.
    *
-   * @param userId Khách đang giữ ghế
+   * @param actor Tài khoản hoặc khách đang giữ ghế
    * @param dto Ghế, bắp nước, mã giảm giá và điểm muốn dùng
    * @throws CustomException Cùng các lỗi như khi tạo đơn, ví dụ mã hết hạn hoặc thiếu điểm
    */
   async quoteBooking(
-    userId: number,
+    actor: BookingActor,
     dto: CreateBookingDto,
   ): Promise<ApiResponse<IBookingQuote>> {
-    const order = await this.prepareOrder(userId, userId, dto);
+    const userId = isGuest(actor) ? null : actor.id;
+    if (isGuest(actor)) {
+      this.assertNoGuestDiscount(dto);
+    }
+    const order = await this.prepareOrder(toSeatOwner(actor), userId, dto);
     const totals = await this.applyOrderDiscounts(
       this.dataSource.manager,
       userId,
@@ -449,7 +464,7 @@ export class BookingService {
 
   /** Xác minh ghế đang giữ và tính tiền trước ưu đãi, chưa thay đổi dữ liệu nào. */
   private async prepareOrder(
-    holderId: number,
+    holderId: SeatOwner,
     userId: number | null,
     dto: CreateBookingDto,
   ): Promise<IPreparedOrder> {
@@ -637,6 +652,7 @@ export class BookingService {
    * @param userId ID khách hàng (null nếu khách vãng lai mua tại quầy)
    * @param dto Thông tin ghế, bắp nước, mã giảm giá và điểm tích lũy
    * @param staffId ID nhân viên bán tại quầy (nếu có)
+   * @param guest Phiên khách khi người mua không có tài khoản
    * @returns Đơn đặt vé mới ở trạng thái PENDING kèm hạn thanh toán 5 phút
    * @throws CustomException (409) Khi khách còn một đơn online đang chờ thanh toán
    */
@@ -644,8 +660,9 @@ export class BookingService {
     userId: number | null,
     dto: CreateBookingDto,
     staffId?: number,
+    guest?: IGuestActor,
   ): Promise<ApiResponse<Booking>> {
-    const holderId = staffId ?? userId;
+    const holderId = staffId ?? userId ?? guest?.guestSessionId;
     if (!holderId) {
       throw new CustomException(
         HttpStatus.UNAUTHORIZED,
@@ -654,11 +671,18 @@ export class BookingService {
       );
     }
 
+    if (guest) {
+      this.assertNoGuestDiscount(dto);
+    }
+
     // Bước 1-4: Kiểm tra ghế đang giữ và tính tiền trước ưu đãi từ database
     const order = await this.prepareOrder(holderId, userId, dto);
     const { uniqueSeatIds, showtime, seats, ticketPrice, concessionItems } =
       order;
 
+    const buyer = guest
+      ? await this.checkGuestInfo(dto.guest, showtime.movie)
+      : null;
     const now = new Date();
     const expiredAt = new Date(now.getTime() + SEAT_HOLD_DURATION_MS);
     const bookingCode = this.generateBookingCode();
@@ -681,6 +705,13 @@ export class BookingService {
       if (userId && !staffId) {
         await this.assertNoPendingOrder(queryRunner.manager, userId);
       }
+      if (guest && buyer) {
+        await this.assertNoGuestPendingOrder(
+          queryRunner.manager,
+          guest.guestSessionId,
+          buyer,
+        );
+      }
 
       // 5a-5c. Áp mã khuyến mãi, trừ kho bắp nước, trừ điểm và chốt tổng tiền
       const totals = await this.applyOrderDiscounts(
@@ -698,6 +729,10 @@ export class BookingService {
       const bookingEntity = queryRunner.manager.create(Booking, {
         userId: userId ?? undefined,
         staffId: staffId ?? undefined,
+        guestSessionId: guest?.guestSessionId ?? null,
+        guestName: buyer?.fullName ?? null,
+        guestPhone: buyer?.phone ?? null,
+        guestEmail: buyer?.email ?? null,
         showtimeId: dto.showtimeId,
         promotionId,
         bookingCode,
@@ -721,7 +756,7 @@ export class BookingService {
         {
           showtimeId: dto.showtimeId,
           seatId: In(uniqueSeatIds),
-          userId: holderId,
+          ...seatOwnerWhere(holderId),
           status: ESeatHoldStatus.HOLDING,
           expiredAt: MoreThan(new Date()),
         },
@@ -825,11 +860,11 @@ export class BookingService {
    */
   async cancelBooking(
     bookingId: number,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
   ): Promise<ApiResponse<null>> {
     let releasedShowtimeId = 0;
     let releasedSeatIds: number[] = [];
-    let releasedHolderId: number | null = null;
+    let releasedHolderId: SeatOwner | null = null;
     let bookingCode = '';
     let ownerUserId: number | null = null;
 
@@ -854,8 +889,7 @@ export class BookingService {
 
       // Bước 2: Kiểm tra quyền sở hữu (chống IDOR: chủ đơn, nhân viên tạo đơn hoặc ADMIN)
       const isAuthorized =
-        lockedBooking.userId === currentUser.id ||
-        lockedBooking.staffId === currentUser.id ||
+        isBookingOwner(lockedBooking, currentUser) ||
         currentUser.role === EUserRole.ADMIN;
       if (!isAuthorized) {
         throw new CustomException(
@@ -876,7 +910,7 @@ export class BookingService {
       bookingCode = lockedBooking.bookingCode;
       ownerUserId = lockedBooking.userId ?? null;
       releasedShowtimeId = lockedBooking.showtimeId;
-      releasedHolderId = lockedBooking.staffId ?? lockedBooking.userId ?? null;
+      releasedHolderId = getSeatLockOwner(lockedBooking);
 
       // Bước 3: Tải danh sách ghế và bắp nước thuộc đơn trong cùng transaction
       const [seatHolds, bookingConcessions] = await Promise.all([
@@ -983,7 +1017,7 @@ export class BookingService {
    */
   async getBookingDetail(
     bookingId: number,
-    currentUser: IAuthenticatedUser,
+    currentUser: BookingActor,
   ): Promise<ApiResponse<BookingDetail>> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId },
@@ -1013,10 +1047,8 @@ export class BookingService {
       );
     }
 
-    const isOwner =
-      booking.userId === currentUser.id || booking.staffId === currentUser.id;
     if (
-      !isOwner &&
+      !isBookingOwner(booking, currentUser) &&
       !canOperateCinema(currentUser, booking.showtime?.room?.cinemaId)
     ) {
       throw new CustomException(
@@ -1054,19 +1086,26 @@ export class BookingService {
 
   /**
    * Khôi phục phiên giữ ghế của chính tài khoản mà không gia hạn khóa.
-   * @param userId Chủ phiên lấy từ JWT, không nhận từ client.
+   * @param owner Chủ phiên lấy từ token hoặc cookie khách, không nhận từ client.
    * @param showtimeId Suất chiếu cần đối chiếu.
    * @returns Ghế còn khóa và thời hạn sớm nhất của nhóm.
    */
   async getMyActiveHold(
-    userId: number,
+    owner: SeatOwner | null,
     showtimeId: number,
   ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
+    // Người mới vào trang, chưa đăng nhập và chưa giữ ghế nào
+    if (owner === null) {
+      return new ApiResponse(true, 'Chưa giữ ghế nào', {
+        seatIds: [],
+        expiredAt: null,
+      });
+    }
     const now = new Date();
     const holds = await this.seatHoldRepository.find({
       where: {
         showtimeId,
-        userId,
+        ...seatOwnerWhere(owner),
         status: ESeatHoldStatus.HOLDING,
         expiredAt: MoreThan(now),
       },
@@ -1080,7 +1119,7 @@ export class BookingService {
     );
     const activeHolds = holds.filter(
       (hold) =>
-        holders.get(hold.seatId) === userId &&
+        holders.get(hold.seatId) === owner &&
         hold.expiredAt.getTime() > Date.now(),
     );
 
@@ -1088,6 +1127,69 @@ export class BookingService {
       seatIds: activeHolds.map((hold) => hold.seatId),
       expiredAt: activeHolds[0]?.expiredAt ?? null,
     });
+  }
+
+  /** Đơn đang chờ thanh toán của phiên khách, null khi không có. */
+  async getGuestPendingOrder(
+    guestSessionId: string | null,
+  ): Promise<ApiResponse<Booking | null>> {
+    const order = guestSessionId
+      ? await this.bookingRepository.findOne({
+          where: {
+            guestSessionId,
+            status: EBookingStatus.PENDING,
+            expiredAt: MoreThan(new Date()),
+          },
+          relations: ['seatHolds'],
+          order: { id: 'DESC' },
+        })
+      : null;
+    return new ApiResponse(true, 'Đã kiểm tra đơn đang chờ', order);
+  }
+
+  /**
+   * Chuyển ghế khách đã giữ trước khi đăng nhập sang tài khoản, không gia hạn thời gian giữ.
+   *
+   * @param user Tài khoản vừa đăng nhập, kèm phiên khách trên cùng trình duyệt
+   * @throws CustomException (409) Khi tài khoản sẽ giữ quá số ghế cho phép hoặc ghế vừa hết hạn
+   */
+  async claimGuestHold(
+    user: IAuthenticatedUser,
+    showtimeId: number,
+  ): Promise<ApiResponse<IActiveSeatHoldResponse>> {
+    const guestHold = await this.getMyActiveHold(
+      user.guestSessionId ?? null,
+      showtimeId,
+    );
+    const seatIds = guestHold.data?.seatIds ?? [];
+    if (!user.guestSessionId || seatIds.length === 0) {
+      return this.getMyActiveHold(user.id, showtimeId);
+    }
+
+    await this.assertSeatHoldLimit(user.id, { showtimeId, seatIds });
+    const isMoved = await this.redisService.transferSeats(
+      showtimeId,
+      seatIds,
+      user.guestSessionId,
+      user.id,
+    );
+    if (!isMoved) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SEAT_HOLD_EXPIRED',
+        'Ghế đã hết thời gian giữ, vui lòng chọn lại',
+      );
+    }
+    await this.seatHoldRepository.update(
+      {
+        showtimeId,
+        seatId: In(seatIds),
+        guestSessionId: user.guestSessionId,
+        status: ESeatHoldStatus.HOLDING,
+      },
+      { userId: user.id, guestSessionId: null },
+    );
+    return this.getMyActiveHold(user.id, showtimeId);
   }
 
   async getBookedSeatsForShowtime(
@@ -1158,7 +1260,7 @@ export class BookingService {
       // Thoát ký tự đại diện để % và _ được tìm như chữ thường
       const keyword = `%${search.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
       builder.andWhere(
-        '(booking.bookingCode ILIKE :keyword OR user.email ILIKE :keyword OR user.phone ILIKE :keyword)',
+        '(booking.bookingCode ILIKE :keyword OR user.email ILIKE :keyword OR user.phone ILIKE :keyword OR booking.guestEmail ILIKE :keyword OR booking.guestPhone ILIKE :keyword OR booking.guestName ILIKE :keyword)',
         { keyword },
       );
     }
@@ -1692,6 +1794,89 @@ export class BookingService {
    *
    * @throws CustomException (409) Khi khách còn một đơn chưa trả tiền và chưa hết hạn
    */
+  /** Mã ưu đãi và điểm chỉ dành cho tài khoản, chặn ở máy chủ vì giao diện có thể bị sửa. */
+  private assertNoGuestDiscount(dto: CreateBookingDto): void {
+    if (
+      dto.promotionCode?.trim() ||
+      dto.pointsToUse ||
+      dto.redeemConcessionId
+    ) {
+      throw new CustomException(
+        HttpStatus.FORBIDDEN,
+        'GUEST_DISCOUNT_NOT_ALLOWED',
+        'Hãy đăng nhập để dùng mã ưu đãi và điểm tích lũy',
+      );
+    }
+  }
+
+  /**
+   * Kiểm tra thông tin người mua không có tài khoản.
+   *
+   * @throws CustomException (400) Khi thiếu thông tin hoặc chưa xác nhận độ tuổi
+   * @throws CustomException (409) Khi email đã có tài khoản, người mua phải đăng nhập
+   */
+  private async checkGuestInfo(
+    guest: GuestInfoDto | undefined,
+    movie: Movie,
+  ): Promise<GuestInfoDto> {
+    if (!guest) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'GUEST_INFO_REQUIRED',
+        'Vui lòng nhập thông tin nhận vé',
+      );
+    }
+    if (movie.ageRating !== EAgeRating.P && !guest.isAgeConfirmed) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'AGE_CONFIRMATION_REQUIRED',
+        'Vui lòng xác nhận độ tuổi của người xem',
+      );
+    }
+    const hasAccount = await this.userRepository.exists({
+      where: { email: guest.email },
+    });
+    if (hasAccount) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'ACCOUNT_EXISTS',
+        'Email này đã có tài khoản. Hãy đăng nhập để tiếp tục, ghế của bạn vẫn được giữ',
+      );
+    }
+    return guest;
+  }
+
+  /** Khách không tài khoản cũng chỉ có một đơn chờ; đổi trình duyệt vẫn bị nhận ra qua email hoặc số điện thoại. */
+  private async assertNoGuestPendingOrder(
+    manager: EntityManager,
+    guestSessionId: string,
+    buyer: GuestInfoDto,
+  ): Promise<void> {
+    // Khóa theo thứ tự cố định để hai đơn gửi cùng lúc phải xếp hàng mà không khóa chéo nhau
+    for (const key of [buyer.email, buyer.phone, guestSessionId].sort()) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+    }
+    const pending = {
+      source: EBookingSource.ONLINE,
+      status: EBookingStatus.PENDING,
+      expiredAt: MoreThan(new Date()),
+    };
+    const pendingOrder = await manager.findOne(Booking, {
+      where: [
+        { ...pending, guestSessionId },
+        { ...pending, guestEmail: buyer.email },
+        { ...pending, guestPhone: buyer.phone },
+      ],
+    });
+    if (pendingOrder) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'PENDING_BOOKING_EXISTS',
+        'Bạn còn một đơn đang chờ thanh toán. Hãy thanh toán, hủy đơn đó hoặc đợi đơn hết hạn rồi đặt lại',
+      );
+    }
+  }
+
   private async assertNoPendingOrder(
     manager: EntityManager,
     userId: number,

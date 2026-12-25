@@ -27,7 +27,7 @@ export function getStaffCinemaId(
 
 /** Nhân viên của đúng rạp hoặc quản lý; mọi vai trò khác đều không được. */
 export function canOperateCinema(
-  user: Pick<IAuthenticatedUser, 'role' | 'cinemaId'>,
+  user: { role: EUserRole | 'GUEST'; cinemaId?: number | null },
   cinemaId: number | undefined,
 ): boolean {
   return (

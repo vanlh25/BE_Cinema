@@ -23,6 +23,8 @@ export interface IAuthenticatedUser {
   cinemaId?: number | null;
   jti?: string;
   tokenExp?: number;
+  // Phiên khách còn trên cùng trình duyệt, chỉ có ở các API đặt vé
+  guestSessionId?: string;
 }
 
 export interface IAuthenticatedRequest extends Request {
