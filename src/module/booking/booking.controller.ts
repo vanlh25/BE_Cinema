@@ -48,6 +48,10 @@ import {
   HoldSeatsDto,
   ReleaseSeatsDto,
 } from './dto/booking.dto';
+import {
+  ConcessionHandoverService,
+  IHandoverResult,
+} from './concession-handover.service';
 import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
 import { Booking } from './entities/booking.entity';
 import { GuestSessionService } from './guest-session.service';
@@ -57,6 +61,7 @@ export class BookingController {
   constructor(
     private readonly bookingService: BookingService,
     private readonly guestSessionService: GuestSessionService,
+    private readonly handoverService: ConcessionHandoverService,
   ) {}
 
   @Get()
@@ -145,6 +150,17 @@ export class BookingController {
     return this.bookingService.staffHoldSeats(req.user, dto);
   }
 
+  @Post('staff/quote')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @HttpCode(HttpStatus.OK)
+  async staffQuoteBooking(
+    @Req() req: IAuthenticatedRequest,
+    @Body() dto: CreateBookingDto,
+  ): Promise<ApiResponse<IBookingQuote>> {
+    return this.bookingService.staffQuoteBooking(req.user, dto);
+  }
+
   @Post('staff')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(EUserRole.ADMIN, EUserRole.STAFF)
@@ -217,6 +233,17 @@ export class BookingController {
     @Body() dto: UpdateBookingConcessionsDto,
   ): Promise<ApiResponse<IUpdateConcessionsResponse>> {
     return this.bookingService.updateBookingConcessions(id, req.user, dto);
+  }
+
+  @Post(':id/deliver-concessions')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @HttpCode(HttpStatus.OK)
+  async deliverConcessions(
+    @Req() req: IAuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ApiResponse<IHandoverResult>> {
+    return this.handoverService.deliver(id, req.user);
   }
 
   @Post(':id/cancel')
