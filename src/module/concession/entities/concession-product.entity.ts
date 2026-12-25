@@ -24,9 +24,6 @@ export class ConcessionProduct {
   @Column()
   price: number;
 
-  @Column({ default: 0 })
-  stockQuantity: number;
-
   @Index()
   @Column({ default: true })
   isActive: boolean;

@@ -3,8 +3,9 @@ import { BookingConcession } from '../../booking/entities/booking-concession.ent
 import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { ESeatHoldStatus } from '../../booking/enums/booking.enum';
-import { ConcessionProduct } from '../../concession/entities/concession-product.entity';
+import { returnStock } from '../../concession/utils/concession-stock';
 import { Promotion } from '../../promotion/entities/promotion.entity';
+import { Showtime } from '../../showtime/entities/showtime.entity';
 import { User } from '../../users/entities/user.entity';
 
 /**
@@ -56,17 +57,15 @@ export async function restoreBookingResources(
       .execute();
   }
 
-  // Hoàn tồn kho bắp nước theo productId tăng dần chống deadlock
-  const sortedConcessions = [...bookingConcessions].sort(
-    (a, b) => a.productId - b.productId,
-  );
-  for (const item of sortedConcessions) {
-    await manager
-      .createQueryBuilder()
-      .update(ConcessionProduct)
-      .set({ stockQuantity: () => '"stockQuantity" + :qty' })
-      .where('id = :id', { id: item.productId, qty: item.quantity })
-      .execute();
+  // Bắp nước đã giao cho khách thì không còn trong kho để trả lại
+  if (bookingConcessions.length > 0 && !booking.concessionsDeliveredAt) {
+    const showtime = await manager.findOne(Showtime, {
+      where: { id: booking.showtimeId },
+      relations: ['room'],
+    });
+    if (showtime) {
+      await returnStock(manager, showtime.room.cinemaId, bookingConcessions);
+    }
   }
 
   return seatHolds.map((hold) => hold.seatId);
