@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryColumn,
@@ -13,6 +14,7 @@ export class FavoriteMovie {
   @PrimaryColumn()
   userId: number;
 
+  @Index('IDX_favorite_movies_movieId')
   @PrimaryColumn()
   movieId: number;
 

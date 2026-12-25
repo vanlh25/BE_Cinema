@@ -60,6 +60,7 @@ export class User {
   loyaltyPoints: number;
 
   // Rạp nhân viên được phân công soát vé; chỉ có ý nghĩa với vai trò STAFF
+  @Index('IDX_users_cinemaId')
   @Column({ type: 'int', nullable: true })
   cinemaId: number | null;
 
