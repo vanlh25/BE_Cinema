@@ -21,6 +21,7 @@ import { MomoService } from './services/momo.service';
 import { PaymentReconcileService } from './services/payment-reconcile.service';
 import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
+import { StripeService } from './services/stripe.service';
 import { VnpayService } from './services/vnpay.service';
 
 @Module({
@@ -45,6 +46,7 @@ import { VnpayService } from './services/vnpay.service';
     MomoService,
     VnpayService,
     PaypalService,
+    StripeService,
     RefundService,
     RefundDeskService,
     ScheduleChangeService,
