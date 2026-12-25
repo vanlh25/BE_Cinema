@@ -293,12 +293,16 @@ describe('BookingService', () => {
       seatRepo.find.mockResolvedValue([
         {
           id: 101,
+          row: 'A',
+          number: 1,
           roomId: 2,
           status: ESeatStatus.EMPTY,
           room: { roomType: ERoomType.STANDARD },
         },
         {
           id: 102,
+          row: 'A',
+          number: 2,
           roomId: 2,
           status: ESeatStatus.EMPTY,
           room: { roomType: ERoomType.STANDARD },
@@ -338,7 +342,7 @@ describe('BookingService', () => {
           publicStartTime: new Date(Date.now() + 3_600_000),
           room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
         });
-        seatRepo.find.mockResolvedValue([{ id: 101, roomId: 2, status: ESeatStatus.EMPTY }]);
+        seatRepo.find.mockResolvedValue([{ id: 101, row: 'A', number: 1, roomId: 2, status: ESeatStatus.EMPTY }]);
         ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
         queryRunnerMock.manager.findOne.mockResolvedValue({ id: 10, bookingCode: 'BK-OLD' });
         seatHoldRepo.find.mockResolvedValue([]);

@@ -10,6 +10,7 @@ import { CustomException } from '../../core/exceptions/custom.exception';
 import { Booking } from '../booking/entities/booking.entity';
 import { EBookingStatus } from '../booking/enums/booking.enum';
 import { Cinema } from '../cinema/entities/cinema.entity';
+import { ECinemaStatus } from '../cinema/enums/cinema.enum';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieStatus } from '../movie/enums/movie.enum';
 import { Showtime } from '../showtime/entities/showtime.entity';
@@ -55,11 +56,16 @@ interface RawMoviePerformanceRow {
   title: string;
   poster: string | null;
   ticketsSold: string | null;
+}
+
+interface RawMovieRevenueRow {
+  movieId: string | number;
   revenue: string | null;
 }
 
 interface RawMovieCapacityRow {
   movieId: string | number;
+  soldSeats: string | null;
   totalCapacity: string | null;
 }
 
@@ -69,6 +75,8 @@ interface RawSummaryRevenueRow {
 
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
+// Doanh thu tính vào ngày khách trả tiền; đơn cũ thiếu ngày trả thì dùng ngày đặt
+const PAID_AT = 'COALESCE(payment.paymentDate, booking.createdAt)';
 
 const POSTGRES_PERIOD_FORMATS: Record<RevenueTimeFrame, string> = {
   day: 'YYYY-MM-DD',
@@ -113,14 +121,23 @@ export class StatisticsService {
       const startDate = typeof query === 'string' ? undefined : query.startDate;
       const endDate = typeof query === 'string' ? undefined : query.endDate;
 
+      if (startDate && endDate && endDate.slice(0, 10) < startDate.slice(0, 10)) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'INVALID_DATE_RANGE',
+          'Ngày bắt đầu không được sau ngày kết thúc',
+        );
+      }
+
       // Bước 1: Ánh xạ khung thời gian qua bảng trắng cố định để chống SQL injection trong biểu thức TO_CHAR
       const pgFormat =
         POSTGRES_PERIOD_FORMATS[timeFrame] ?? POSTGRES_PERIOD_FORMATS.month;
-      const periodExpression = `TO_CHAR(booking.createdAt AT TIME ZONE '${VIETNAM_TIMEZONE}', '${pgFormat}')`;
+      const periodExpression = `TO_CHAR(${PAID_AT} AT TIME ZONE '${VIETNAM_TIMEZONE}', '${pgFormat}')`;
 
       // Bước 2: Xây dựng truy vấn tổng hợp doanh thu đơn PAID theo từng kỳ trên PostgreSQL
       const qb = this.bookingRepository
         .createQueryBuilder('booking')
+        .leftJoin('booking.payment', 'payment')
         // Cộng tổng doanh thu, mặc định trả 0 nếu không có bản ghi khớp
         .select('COALESCE(SUM(booking.totalAmount), 0)', 'totalRevenue')
         // Gom nhóm theo chuỗi thời gian đã chuyển về múi giờ Việt Nam
@@ -132,14 +149,14 @@ export class StatisticsService {
         const startBound = new Date(
           `${startDate.slice(0, 10)}T00:00:00.000${VIETNAM_OFFSET}`,
         );
-        qb.andWhere('booking.createdAt >= :startBound', { startBound });
+        qb.andWhere(`${PAID_AT} >= :startBound`, { startBound });
       }
 
       if (endDate) {
         const endBound = new Date(
           `${endDate.slice(0, 10)}T23:59:59.999${VIETNAM_OFFSET}`,
         );
-        qb.andWhere('booking.createdAt <= :endBound', { endBound });
+        qb.andWhere(`${PAID_AT} <= :endBound`, { endBound });
       }
 
       const rawData = await qb
@@ -159,6 +176,10 @@ export class StatisticsService {
         formattedData,
       );
     } catch (error) {
+      // Lỗi do người dùng chọn sai ngày phải giữ nguyên thông báo
+      if (error instanceof CustomException) {
+        throw error;
+      }
       this.logger.error('Lỗi khi truy vấn thống kê doanh thu', error);
       throw new CustomException(
         HttpStatus.INTERNAL_SERVER_ERROR,
@@ -211,11 +232,6 @@ export class StatisticsService {
           'COUNT(CASE WHEN booking.id IS NOT NULL THEN ticket.id END)',
           'ticketsSold',
         )
-        // Cộng tổng giá trị vé thuộc đơn PAID, trả 0 khi chưa bán được vé nào
-        .addSelect(
-          'COALESCE(SUM(CASE WHEN booking.id IS NOT NULL THEN ticket.price ELSE 0 END), 0)',
-          'revenue',
-        )
         // Liệt kê đủ các cột không aggregate theo chuẩn GROUP BY nghiêm ngặt của PostgreSQL
         .groupBy('movie.id')
         .addGroupBy('movie.title')
@@ -239,45 +255,64 @@ export class StatisticsService {
         );
       }
 
-      // Bước 2: Tính tổng sức chứa ghế bằng SQL aggregate (loại trừ suất CANCELLED) trong 1 truy vấn duy nhất
+      // Bước 2: Doanh thu tính theo tổng tiền đơn (gồm bắp nước, đã trừ giảm giá) để cộng các phim ra đúng tổng.
+      // Tách khỏi truy vấn vé ở trên vì nối thêm bảng vé sẽ nhân tổng tiền theo số ghế
       const movieIds = moviesStats.map((stat) => Number(stat.id));
+      const revenueRows = await this.bookingRepository
+        .createQueryBuilder('booking')
+        .innerJoin('booking.showtime', 'showtime')
+        .select('showtime.movieId', 'movieId')
+        .addSelect('COALESCE(SUM(booking.totalAmount), 0)', 'revenue')
+        .where('showtime.movieId IN (:...movieIds)', { movieIds })
+        .andWhere('booking.status = :paid', { paid: EBookingStatus.PAID })
+        .groupBy('showtime.movieId')
+        .getRawMany<RawMovieRevenueRow>();
+      const revenueByMovieId = new Map<number, number>(
+        revenueRows.map((row) => [
+          Number(row.movieId),
+          Number(row.revenue) || 0,
+        ]),
+      );
+
+      // Tỷ lệ lấp đầy chỉ tính suất đã chiếu xong; suất sắp tới còn đang bán nên chưa nói lên điều gì
       const capacityRows = await this.showtimeRepository
         .createQueryBuilder('showtime')
         .innerJoin('showtime.room', 'room')
         .select('showtime.movieId', 'movieId')
         .addSelect('COALESCE(SUM(room.totalSeats), 0)', 'totalCapacity')
+        .addSelect(
+          `COALESCE(SUM((SELECT COUNT(*) FROM "tickets" t WHERE t."showtimeId" = showtime.id AND t."status" <> 'CANCELLED')), 0)`,
+          'soldSeats',
+        )
         .where('showtime.movieId IN (:...movieIds)', { movieIds })
-        .andWhere('showtime.status != :cancelledStatus', {
-          cancelledStatus: EShowtimeStatus.CANCELLED,
+        .andWhere('showtime.status = :completed', {
+          completed: EShowtimeStatus.COMPLETED,
         })
         .groupBy('showtime.movieId')
         .getRawMany<RawMovieCapacityRow>();
 
-      const capacityByMovieId = new Map<number, number>(
-        capacityRows.map((row) => [
-          Number(row.movieId),
-          Number(row.totalCapacity) || 0,
-        ]),
+      const occupancyByMovieId = new Map<number, number>(
+        capacityRows.map((row) => {
+          const capacity = Number(row.totalCapacity) || 0;
+          const sold = Number(row.soldSeats) || 0;
+          return [
+            Number(row.movieId),
+            capacity > 0 ? Math.round((sold / capacity) * 100) : 0,
+          ];
+        }),
       );
 
       // Bước 3: Tính tỷ lệ lấp đầy (Occupancy Rate) và chuẩn hóa dữ liệu trả về
       const performanceData: MoviePerformanceItem[] = moviesStats.map(
         (stat) => {
           const movieId = Number(stat.id);
-          const totalCapacity = capacityByMovieId.get(movieId) ?? 0;
-          const ticketsSold = Number(stat.ticketsSold) || 0;
-          const occupancyRate =
-            totalCapacity > 0
-              ? Math.round((ticketsSold / totalCapacity) * 100)
-              : 0;
-
           return {
             id: movieId,
             title: stat.title,
             poster: stat.poster,
-            ticketsSold,
-            revenue: Number(stat.revenue) || 0,
-            occupancyRate,
+            ticketsSold: Number(stat.ticketsSold) || 0,
+            revenue: revenueByMovieId.get(movieId) ?? 0,
+            occupancyRate: occupancyByMovieId.get(movieId) ?? 0,
           };
         },
       );
@@ -319,7 +354,9 @@ export class StatisticsService {
             },
             relations: ['booking'],
           }),
-          this.cinemaRepository.count(),
+          this.cinemaRepository.count({
+            where: { status: ECinemaStatus.ACTIVE },
+          }),
           this.movieRepository.count({
             where: { status: In([EMovieStatus.NOW_SHOWING]) },
           }),

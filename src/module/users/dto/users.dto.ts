@@ -1,5 +1,7 @@
+import { Transform } from 'class-transformer';
 import {
   IsDateString,
+  IsEmail,
   IsEnum,
   IsIn,
   IsNotEmpty,
@@ -48,6 +50,31 @@ export class UpdateUserRoleDto {
     message: 'Chỉ cho phép phân quyền giữa Khách hàng và Nhân viên',
   })
   role: EUserRole.CUSTOMER | EUserRole.STAFF;
+}
+
+export class CreateStaffDto {
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString({ message: 'Họ tên phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập họ và tên' })
+  @MaxLength(120, { message: 'Họ và tên tối đa 120 ký tự' })
+  fullName: string;
+
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail({}, { message: 'Email không hợp lệ' })
+  @MaxLength(120, { message: 'Email tối đa 120 ký tự' })
+  email: string;
+
+  @IsOptional()
+  @Matches(PHONE_REGEX, { message: 'Số điện thoại không đúng định dạng' })
+  phone?: string;
+
+  @IsInt({ message: 'Vui lòng chọn rạp phụ trách' })
+  @Min(1, { message: 'Vui lòng chọn rạp phụ trách' })
+  cinemaId: number;
 }
 
 export class UpdateStaffCinemaDto {

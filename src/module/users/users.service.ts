@@ -1,13 +1,22 @@
 import { Cinema } from '../cinema/entities/cinema.entity';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
+import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
 import { Repository } from 'typeorm';
+import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
+import { MailService } from '../mails/mail.service';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { RedisService } from '../redis/redis.service';
-import { GetUsersQueryDto, UpdateProfileDto } from './dto/users.dto';
+import {
+  CreateStaffDto,
+  GetUsersQueryDto,
+  UpdateProfileDto,
+} from './dto/users.dto';
 import { User } from './entities/user.entity';
 import { EUserRole, EUserStatus } from './enums/user.enum';
 
@@ -25,6 +34,12 @@ export interface IUserPublicResponse {
   createdAt: Date;
 }
 
+export interface ICreateStaffResponse {
+  user: IUserPublicResponse;
+  // false khi tài khoản đã tạo nhưng email mời không gửi được
+  isInviteSent: boolean;
+}
+
 export interface ILoyaltyInfoResponse {
   loyaltyPoints: number;
   pointValue: number;
@@ -36,14 +51,20 @@ const LOYALTY_POINT_VALUE_VND = 1;
 const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
 const USER_SEARCH_LIMIT = 10;
+const BCRYPT_SALT_ROUNDS = 10;
+const UNUSABLE_PASSWORD_BYTES = 32;
 
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
+
   constructor(
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
     private readonly redisService: RedisService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly mailService: MailService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -368,12 +389,12 @@ export class UsersService {
     const escapedKeyword = this.escapeLikePattern(keyword.trim());
     const users = await this.userRepository
       .createQueryBuilder('user')
-      .where(`user.email ILIKE :keyword ESCAPE '\\'`, {
-        keyword: `%${escapedKeyword}%`,
-      })
-      .orWhere(`user.phone ILIKE :keyword ESCAPE '\\'`, {
-        keyword: `%${escapedKeyword}%`,
-      })
+      // Quầy vé chỉ cần tìm khách; không để lộ tài khoản nhân viên và quản lý
+      .where('user.role = :role', { role: EUserRole.CUSTOMER })
+      .andWhere(
+        `(user.email ILIKE :keyword ESCAPE '\\' OR user.phone ILIKE :keyword ESCAPE '\\')`,
+        { keyword: `%${escapedKeyword}%` },
+      )
       .take(USER_SEARCH_LIMIT)
       .getMany();
 
@@ -417,17 +438,8 @@ export class UsersService {
         'Chỉ phân công rạp cho tài khoản nhân viên',
       );
     }
-    if (
-      cinemaId !== null &&
-      !(await this.userRepository.manager.findOne(Cinema, {
-        where: { id: cinemaId },
-      }))
-    ) {
-      throw new CustomException(
-        HttpStatus.NOT_FOUND,
-        'CINEMA_NOT_FOUND',
-        'Không tìm thấy rạp chiếu',
-      );
+    if (cinemaId !== null) {
+      await this.findCinemaOrThrow(cinemaId);
     }
 
     user.cinemaId = cinemaId;
@@ -437,6 +449,108 @@ export class UsersService {
       'Cập nhật rạp phụ trách thành công',
       this.toPublicUser(updated),
     );
+  }
+
+  /**
+   * Quản lý tạo tài khoản nhân viên và gán rạp ngay. Không ai biết mật khẩu ban đầu:
+   * nhân viên nhận email mời rồi tự đặt mật khẩu qua mã xác thực.
+   *
+   * @param dto Họ tên, email, số điện thoại và rạp phụ trách
+   * @returns Tài khoản vừa tạo và email mời đã gửi được hay chưa
+   * @throws CustomException (404) Khi rạp không tồn tại
+   * @throws CustomException (409) Khi email đã có tài khoản
+   */
+  async createStaff(
+    dto: CreateStaffDto,
+  ): Promise<ApiResponse<ICreateStaffResponse>> {
+    // Bước 1: Kiểm tra rạp và email trước khi tạo
+    const cinema = await this.findCinemaOrThrow(dto.cinemaId);
+    const existing = await this.userRepository.findOne({
+      where: { email: dto.email },
+    });
+    if (existing) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'USER_EXISTS',
+        'Email này đã có tài khoản. Hãy đổi vai trò của tài khoản đó thay vì tạo mới',
+      );
+    }
+
+    // Bước 2: SECURITY: đặt mật khẩu ngẫu nhiên không lưu lại ở đâu, nên không thể đăng nhập trước khi tự đặt
+    const user = await this.userRepository.save(
+      this.userRepository.create({
+        email: dto.email,
+        fullName: dto.fullName,
+        phone: dto.phone?.trim() || null,
+        password: await bcrypt.hash(
+          randomBytes(UNUSABLE_PASSWORD_BYTES).toString('base64url'),
+          BCRYPT_SALT_ROUNDS,
+        ),
+        role: EUserRole.STAFF,
+        status: EUserStatus.ACTIVE,
+        cinemaId: cinema.id,
+        tokenVersion: 0,
+      }),
+    );
+
+    // Bước 3: Gửi email mời; lỗi email không xóa tài khoản vì nhân viên vẫn tự đặt mật khẩu được
+    const isInviteSent = await this.sendStaffInvite(user, cinema.name);
+    return new ApiResponse(true, 'Đã tạo tài khoản nhân viên', {
+      user: this.toPublicUser(user),
+      isInviteSent,
+    });
+  }
+
+  private async sendStaffInvite(
+    user: User,
+    cinemaName: string,
+  ): Promise<boolean> {
+    const frontendUrl = (
+      this.configService.get<string>(ENV_VARS.FRONTEND_URL) ||
+      'http://localhost:5173'
+    )
+      .split(',')[0]
+      .trim();
+    try {
+      await this.mailService.sendNoticeEmail({
+        toEmail: user.email,
+        customerName: user.fullName,
+        subject: 'Tài khoản nhân viên của bạn đã sẵn sàng',
+        paragraphs: [
+          'Quản lý vừa tạo tài khoản nhân viên cho bạn. Hãy đặt mật khẩu để bắt đầu sử dụng.',
+          'Bấm nút bên dưới, nhập email này, lấy mã xác thực rồi đặt mật khẩu mới.',
+        ],
+        details: [
+          ['Email đăng nhập', user.email],
+          ['Rạp phụ trách', cinemaName],
+        ],
+        action: {
+          label: 'Đặt mật khẩu',
+          url: `${frontendUrl}/forgot-password`,
+        },
+      });
+      return true;
+    } catch (error) {
+      this.logger.error(
+        `Không gửi được email mời cho nhân viên #${user.id}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      return false;
+    }
+  }
+
+  private async findCinemaOrThrow(cinemaId: number): Promise<Cinema> {
+    const cinema = await this.userRepository.manager.findOne(Cinema, {
+      where: { id: cinemaId },
+    });
+    if (!cinema) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'CINEMA_NOT_FOUND',
+        'Không tìm thấy rạp chiếu',
+      );
+    }
+    return cinema;
   }
 
   private toPublicUser(user: User): IUserPublicResponse {

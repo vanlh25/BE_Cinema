@@ -44,6 +44,10 @@ export class Booking {
   @Column({ unique: true })
   bookingCode: string;
 
+  // Tên ghế lúc đặt, ví dụ "A1, A2"; vẫn còn khi đơn hủy và ghế đã bán cho người khác
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  seatLabels: string | null;
+
   @Column()
   totalAmount: number;
 

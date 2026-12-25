@@ -26,6 +26,7 @@ describe('schedule changes', () => {
   describe('choose', () => {
     let booking: Record<string, unknown>;
     let change: Record<string, unknown> | null;
+    let cinemaId: number;
     const manager = { findOne: jest.fn(), update: jest.fn(), count: jest.fn() };
     const refund = { closeBooking: jest.fn(), releaseClosedSeats: jest.fn() };
     const service = new ScheduleChangeService(
@@ -33,16 +34,17 @@ describe('schedule changes', () => {
         {}, { transaction: (run: (m: unknown) => unknown) => run(manager) }, refund, {}, {},
       ] as unknown as ConstructorParameters<typeof ScheduleChangeService>),
     );
-    const user = (id: number, role = EUserRole.CUSTOMER) => ({ id, role }) as IAuthenticatedUser;
+    const user = (id: number, role = EUserRole.CUSTOMER) => ({ id, role, cinemaId: 4 }) as IAuthenticatedUser;
     const code = (value: string) => ({ response: { error: { code: value } } });
 
     beforeEach(() => {
       jest.resetAllMocks();
+      cinemaId = 4;
       booking = { id: 1, userId: 9, status: EBookingStatus.PAID, source: EBookingSource.ONLINE };
       change = { id: 3, choice: EScheduleChoice.PENDING, deadline: new Date(Date.now() + HOUR) };
       manager.count.mockResolvedValue(0);
       manager.findOne.mockImplementation((entity: unknown) =>
-        Promise.resolve(entity === Booking ? booking : entity === ScheduleChange ? change : null),
+        Promise.resolve(entity === Booking ? booking : entity === ScheduleChange ? change : { room: { cinemaId } }),
       );
       refund.closeBooking.mockResolvedValue({ booking, seatIds: [1] });
     });
@@ -79,6 +81,9 @@ describe('schedule changes', () => {
       await expect(service.choose(1, user(5, EUserRole.STAFF), EScheduleAction.REFUND)).rejects.toMatchObject(code('FORBIDDEN'));
       booking.source = EBookingSource.OFFLINE;
       await expect(service.choose(1, user(5, EUserRole.STAFF), EScheduleAction.KEEP)).resolves.toMatchObject({ success: true });
+      // Đơn tại quầy của rạp khác cũng không được đụng tới
+      cinemaId = 9;
+      await expect(service.choose(1, user(5, EUserRole.STAFF), EScheduleAction.KEEP)).rejects.toMatchObject(code('FORBIDDEN'));
     });
   });
 });

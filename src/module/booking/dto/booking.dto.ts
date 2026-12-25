@@ -1,9 +1,11 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   ArrayUnique,
   IsArray,
+  IsDateString,
+  IsEnum,
   IsInt,
   IsOptional,
   IsString,
@@ -12,10 +14,38 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
+import { EBookingStatus } from '../enums/booking.enum';
 
 export const MAX_SEATS_PER_BOOKING = 8;
 export const MAX_CONCESSION_ITEMS = 20;
 export const MAX_QUANTITY_PER_CONCESSION = 20;
+
+export class GetBookingsQueryDto extends PaginationQueryDto {
+  // Mã đơn, email hoặc số điện thoại
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString({ message: 'Từ khóa tìm kiếm phải là chuỗi ký tự' })
+  @MaxLength(100, { message: 'Từ khóa tìm kiếm tối đa 100 ký tự' })
+  search?: string;
+
+  @IsOptional()
+  @IsEnum(EBookingStatus, { message: 'Trạng thái đơn không hợp lệ' })
+  status?: EBookingStatus;
+
+  // Ngày đặt theo giờ Việt Nam, dạng YYYY-MM-DD
+  @IsOptional()
+  @IsDateString({}, { message: 'Ngày đặt không đúng định dạng' })
+  date?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Rạp không hợp lệ' })
+  @Min(1, { message: 'Rạp không hợp lệ' })
+  cinemaId?: number;
+}
 
 export class HoldSeatsDto {
   @Type(() => Number)

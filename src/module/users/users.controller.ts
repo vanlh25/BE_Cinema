@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
+  Post,
   Put,
   Query,
   Req,
@@ -17,14 +18,17 @@ import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.
 import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
 import {
+  CreateStaffDto,
   GetUsersQueryDto,
   SearchUsersQueryDto,
   UpdateProfileDto,
-  UpdateUserRoleDto, UpdateStaffCinemaDto,
+  UpdateUserRoleDto,
+  UpdateStaffCinemaDto,
   UpdateUserStatusDto,
 } from './dto/users.dto';
 import { EUserRole } from './enums/user.enum';
 import {
+  ICreateStaffResponse,
   ILoyaltyInfoResponse,
   IUserPublicResponse,
   UsersService,
@@ -36,12 +40,22 @@ export class UsersController {
 
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(EUserRole.ADMIN, EUserRole.STAFF)
+  @Roles(EUserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   async getAllUsers(
     @Query() query: GetUsersQueryDto,
   ): Promise<ApiResponse<IUserPublicResponse[]>> {
     return this.usersService.getAllUsers(query);
+  }
+
+  @Post('staff')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(EUserRole.ADMIN)
+  @HttpCode(HttpStatus.CREATED)
+  async createStaff(
+    @Body() dto: CreateStaffDto,
+  ): Promise<ApiResponse<ICreateStaffResponse>> {
+    return this.usersService.createStaff(dto);
   }
 
   @Get('search')

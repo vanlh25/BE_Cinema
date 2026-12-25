@@ -88,6 +88,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         'user.role',
         'user.status',
         'user.loyaltyPoints',
+        'user.cinemaId',
         'user.tokenVersion',
       ])
       .where('user.id = :id', { id: payload.userId })
@@ -117,6 +118,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       role: user.role,
       status: user.status,
       loyaltyPoints: user.loyaltyPoints,
+      cinemaId: user.cinemaId,
       jti: payload.jti,
       tokenExp: payload.exp,
     };

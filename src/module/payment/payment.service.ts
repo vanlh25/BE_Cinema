@@ -5,6 +5,7 @@ import { DataSource, EntityManager, Not, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
+import { canOperateCinema } from '../../core/security/roles/staff-scope';
 import { Booking } from '../booking/entities/booking.entity';
 import {
   EBookingSource,
@@ -534,7 +535,10 @@ export class PaymentService {
     where: Pick<Booking, 'id'> | Pick<Booking, 'bookingCode'>,
   ): Promise<ApiResponse<IPaymentStatusResponse>> {
     // Bước 1: Tải đơn và kiểm tra quyền xem trước khi làm bất cứ việc gì khác
-    const query = { where, relations: ['payment'] };
+    const query = {
+      where,
+      relations: ['payment', 'showtime', 'showtime.room'],
+    };
     let booking = await this.bookingRepository.findOne(query);
     if (!booking) {
       throw new CustomException(
@@ -745,11 +749,10 @@ export class PaymentService {
   ): void {
     const isOwner =
       booking.userId === currentUser.id || booking.staffId === currentUser.id;
-    const isOperator =
-      currentUser.role === EUserRole.ADMIN ||
-      currentUser.role === EUserRole.STAFF;
-
-    if (!isOwner && !isOperator) {
+    if (
+      !isOwner &&
+      !canOperateCinema(currentUser, booking.showtime?.room?.cinemaId)
+    ) {
       throw new CustomException(
         HttpStatus.FORBIDDEN,
         'FORBIDDEN',
