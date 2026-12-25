@@ -73,7 +73,9 @@ describe('UsersService', () => {
           created = data;
           return data;
         }),
-        manager: { findOne: jest.fn().mockResolvedValue({ id: 2, name: 'Rạp 2' }) },
+        manager: {
+          findOne: jest.fn().mockResolvedValue({ id: 2, name: 'Rạp 2' }),
+        },
       });
       userRepoMock.findOne.mockResolvedValue(null);
     });
@@ -98,7 +100,9 @@ describe('UsersService', () => {
 
     it('từ chối email đã có tài khoản', async () => {
       userRepoMock.findOne.mockResolvedValue({ id: 1 });
-      await expect(service.createStaff(dto)).rejects.toMatchObject({ status: 409 });
+      await expect(service.createStaff(dto)).rejects.toMatchObject({
+        status: 409,
+      });
       expect(userRepoMock.save).not.toHaveBeenCalled();
     });
   });
@@ -131,7 +135,9 @@ describe('UsersService', () => {
         status: HttpStatus.FORBIDDEN,
         response: { error: { code: 'CANNOT_CHANGE_ADMIN_ROLE' } },
       });
-      expect(redisServiceMock.revokeAllUserRefreshTokens).not.toHaveBeenCalled();
+      expect(
+        redisServiceMock.revokeAllUserRefreshTokens,
+      ).not.toHaveBeenCalled();
     });
 
     it('chuyển CUSTOMER sang STAFF, tăng tokenVersion và thu hồi phiên Redis ngay lập tức', async () => {
@@ -182,7 +188,9 @@ describe('UsersService', () => {
 
       expect(response.success).toBe(true);
       expect(userRepoMock.save).not.toHaveBeenCalled();
-      expect(redisServiceMock.revokeAllUserRefreshTokens).not.toHaveBeenCalled();
+      expect(
+        redisServiceMock.revokeAllUserRefreshTokens,
+      ).not.toHaveBeenCalled();
     });
   });
 });

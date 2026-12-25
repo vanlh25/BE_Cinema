@@ -28,7 +28,9 @@ export class StaffCinemaAndUnaccent1797800000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "users" DROP CONSTRAINT "FK_users_cinemaId"`);
+    await queryRunner.query(
+      `ALTER TABLE "users" DROP CONSTRAINT "FK_users_cinemaId"`,
+    );
     await queryRunner.query(`ALTER TABLE "users" DROP COLUMN "cinemaId"`);
   }
 }

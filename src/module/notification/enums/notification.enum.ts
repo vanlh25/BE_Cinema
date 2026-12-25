@@ -7,4 +7,3 @@ export enum ENotificationType {
   ACCOUNT = 'ACCOUNT',
   PAYMENT_FAILED = 'PAYMENT_FAILED',
 }
-

@@ -15,4 +15,3 @@ export enum ESeatHoldStatus {
   RELEASED = 'RELEASED',
   CONFIRMED = 'CONFIRMED',
 }
-

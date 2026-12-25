@@ -1,6 +1,5 @@
 import { DataSource } from 'typeorm';
 import { LayoutSeatDto } from './dto/room-layout.dto';
-import { Room } from './entities/room.entity';
 import { ERoomType, ESeatStatus, ESeatType } from './enums/cinema.enum';
 import { RoomLayoutService } from './room-layout.service';
 import { buildTemplateSeats } from './utils/seat-layout';
@@ -127,7 +126,7 @@ describe('RoomLayoutService', () => {
       roomType: ERoomType.STANDARD,
       rows: 8,
       columns: 10,
-    } as Room);
+    });
     expect(template).toHaveLength(80);
     const vipRows = new Set(
       template

@@ -204,7 +204,10 @@ export class PaymentReconcileService {
       return this.vnpayService.queryPayment(gatewayOrderCode, gatewayCreatedAt);
     }
     if (method === EPaymentMethod.PAYPAL && gatewayOrderId) {
-      return this.paypalService.queryPayment(gatewayOrderId, transaction.amount);
+      return this.paypalService.queryPayment(
+        gatewayOrderId,
+        transaction.amount,
+      );
     }
     if (method === EPaymentMethod.STRIPE && gatewayOrderId) {
       return this.stripeService.queryPayment(gatewayOrderId, gatewayOrderCode);

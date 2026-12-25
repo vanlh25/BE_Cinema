@@ -1885,11 +1885,7 @@ export class BookingService {
       });
     }
 
-    return new ApiResponse(
-      true,
-      'Cập nhật bắp nước thành công',
-      resultPayload!,
-    );
+    return new ApiResponse(true, 'Cập nhật bắp nước thành công', resultPayload);
   }
 
   // ─── STAFF POS WRAPPERS ───────────────────────────────────────────────

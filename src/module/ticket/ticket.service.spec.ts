@@ -5,7 +5,6 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
-import { CustomException } from '../../core/exceptions/custom.exception';
 import { IAuthenticatedUser } from '../../core/security/jwt/jwt-payload.interface';
 import { Booking } from '../booking/entities/booking.entity';
 import { EBookingStatus } from '../booking/enums/booking.enum';
@@ -92,7 +91,10 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TicketService,
-        { provide: getRepositoryToken(TicketPrice), useValue: ticketPriceRepoMock },
+        {
+          provide: getRepositoryToken(TicketPrice),
+          useValue: ticketPriceRepoMock,
+        },
         { provide: getRepositoryToken(Ticket), useValue: ticketRepoMock },
         { provide: getRepositoryToken(Booking), useValue: bookingRepoMock },
         { provide: getDataSourceToken(), useValue: dataSourceMock },
@@ -107,8 +109,12 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     const issue = (hold: object) => {
       txManagerMock.find
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ seatId: 1, seat: { room: { roomType: 'standard' } }, ...hold }])
-        .mockResolvedValueOnce([{ id: 9, roomType: 'standard', price: 120000 }]);
+        .mockResolvedValueOnce([
+          { seatId: 1, seat: { room: { roomType: 'standard' } }, ...hold },
+        ])
+        .mockResolvedValueOnce([
+          { id: 9, roomType: 'standard', price: 120000 },
+        ]);
       txManagerMock.findOne.mockResolvedValue({ publicStartTime: new Date() });
       return service.generateTicketsWithManager(
         txManagerMock as unknown as EntityManager,
@@ -117,15 +123,15 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     };
 
     it('uses the price stored on the seat, not the current price table', async () => {
-      await expect(issue({ price: 80000, ticketPriceId: 6 })).resolves.toMatchObject([
-        { price: 80000, ticketPriceId: 6 },
-      ]);
+      await expect(
+        issue({ price: 80000, ticketPriceId: 6 }),
+      ).resolves.toMatchObject([{ price: 80000, ticketPriceId: 6 }]);
     });
 
     it('falls back to the price table for orders made before prices were stored', async () => {
-      await expect(issue({ price: null, ticketPriceId: null })).resolves.toMatchObject([
-        { price: 120000, ticketPriceId: 9 },
-      ]);
+      await expect(
+        issue({ price: null, ticketPriceId: null }),
+      ).resolves.toMatchObject([{ price: 120000, ticketPriceId: 9 }]);
     });
 
     it('refuses to delete a price that a pending order still needs', async () => {
@@ -133,16 +139,18 @@ describe('TicketService (Online Check-in & IDOR)', () => {
       const count = jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1);
       const remove = jest.fn();
       Object.assign(txManagerMock, { count, delete: remove });
-      await expect(service.deleteTicketPrice(6)).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      await expect(service.deleteTicketPrice(6)).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+      });
       expect(remove).not.toHaveBeenCalled();
     });
   });
 
   describe('checkInByQrCode', () => {
     it('chặn khi nhân viên quét nhầm mã đơn BK- thay vì mã vé TKT-', async () => {
-      await expect(service.checkInByQrCode('BK-12345', 99)).rejects.toMatchObject(
-        { status: HttpStatus.BAD_REQUEST },
-      );
+      await expect(
+        service.checkInByQrCode('BK-12345', 99),
+      ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
     });
 
     it('chặn quét trùng (409) khi vé đã được check-in trước đó', async () => {
@@ -225,7 +233,11 @@ describe('TicketService (Online Check-in & IDOR)', () => {
 
       txManagerMock.findOne
         .mockResolvedValueOnce(lockedTicket)
-        .mockResolvedValueOnce({ id: 12, userId: 10, status: EBookingStatus.PAID })
+        .mockResolvedValueOnce({
+          id: 12,
+          userId: 10,
+          status: EBookingStatus.PAID,
+        })
         .mockResolvedValueOnce({
           id: 7,
           status: EShowtimeStatus.SCHEDULED,
@@ -263,20 +275,37 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     const start = new Date(Date.now() + 10 * 60 * 1000);
     const useTicket = (): Record<string, unknown> => {
       const ticket = {
-        id: 1, bookingId: 12, showtimeId: 7, status: ETicketStatus.ACTIVE, audienceType: EAudienceType.STUDENT,
+        id: 1,
+        bookingId: 12,
+        showtimeId: 7,
+        status: ETicketStatus.ACTIVE,
+        audienceType: EAudienceType.STUDENT,
       };
       const rows = new Map<unknown, unknown>([
         [Ticket, ticket],
         [Booking, { id: 12, status: EBookingStatus.PAID }],
-        [Showtime, { id: 7, status: EShowtimeStatus.SCHEDULED, publicStartTime: start, movieEndTime: new Date(start.getTime() + 7_200_000), room: { cinemaId: 1 } }],
+        [
+          Showtime,
+          {
+            id: 7,
+            status: EShowtimeStatus.SCHEDULED,
+            publicStartTime: start,
+            movieEndTime: new Date(start.getTime() + 7_200_000),
+            room: { cinemaId: 1 },
+          },
+        ],
       ]);
-      txManagerMock.findOne.mockImplementation((entity: unknown) => Promise.resolve(rows.get(entity) ?? null));
+      txManagerMock.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(rows.get(entity) ?? null),
+      );
       return ticket;
     };
 
     it('asks staff to check the card first and keeps the ticket unused', async () => {
       const ticket = useTicket();
-      await expect(service.checkInByQrCode('TKT-S', 99, {})).rejects.toMatchObject({
+      await expect(
+        service.checkInByQrCode('TKT-S', 99, {}),
+      ).rejects.toMatchObject({
         response: { error: { code: 'ID_CHECK_REQUIRED' } },
       });
       expect(ticket.status).toBe(ETicketStatus.ACTIVE);
@@ -285,7 +314,9 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     it('lets the customer in once staff confirm the card', async () => {
       const ticket = useTicket();
       ticketRepoMock.findOne.mockResolvedValue({ ...ticket, booking: {} });
-      await expect(service.checkInByQrCode('TKT-S', 99, { isIdChecked: true })).resolves.toMatchObject({ success: true });
+      await expect(
+        service.checkInByQrCode('TKT-S', 99, { isIdChecked: true }),
+      ).resolves.toMatchObject({ success: true });
       expect(ticket.status).toBe(ETicketStatus.USED);
     });
   });
@@ -294,7 +325,10 @@ describe('TicketService (Online Check-in & IDOR)', () => {
     it('refuses a ticket from a cinema the staff member is not assigned to', async () => {
       const start = new Date(Date.now() + 10 * 60 * 1000);
       const rows = new Map<unknown, unknown>([
-        [Ticket, { id: 1, bookingId: 12, showtimeId: 7, status: ETicketStatus.ACTIVE }],
+        [
+          Ticket,
+          { id: 1, bookingId: 12, showtimeId: 7, status: ETicketStatus.ACTIVE },
+        ],
         [Booking, { id: 12, status: EBookingStatus.PAID }],
         [
           Showtime,
@@ -350,15 +384,30 @@ describe('TicketService (Online Check-in & IDOR)', () => {
 
   describe('soát cả đơn một lần', () => {
     const update = jest.fn();
-    let tickets: Array<{ id: number; status: ETicketStatus; isCheckedIn: boolean; audienceType: EAudienceType }>;
+    let tickets: Array<{
+      id: number;
+      status: ETicketStatus;
+      isCheckedIn: boolean;
+      audienceType: EAudienceType;
+    }>;
     const ticket = (id: number, change: object = {}) => ({
-      id, status: ETicketStatus.ACTIVE, isCheckedIn: false, audienceType: EAudienceType.ADULT, ...change,
+      id,
+      status: ETicketStatus.ACTIVE,
+      isCheckedIn: false,
+      audienceType: EAudienceType.ADULT,
+      ...change,
     });
     const setup = (booking: object = {}, operator: object = {}) => {
       txManagerMock.findOne.mockImplementation((entity: unknown) =>
         Promise.resolve(
           entity === Booking
-            ? { id: 1, bookingCode: 'BK-1', showtimeId: 3, status: EBookingStatus.PAID, ...booking }
+            ? {
+                id: 1,
+                bookingCode: 'BK-1',
+                showtimeId: 3,
+                status: EBookingStatus.PAID,
+                ...booking,
+              }
             : entity === User
               ? { id: 7, role: EUserRole.STAFF, cinemaId: 5, ...operator }
               : {
@@ -373,11 +422,17 @@ describe('TicketService (Online Check-in & IDOR)', () => {
       Object.assign(txManagerMock, { update });
       ticketRepoMock.find.mockResolvedValue([]);
     };
-    const checkedIds = () => (update.mock.calls[0] as [unknown, { id: { value: number[] } }])[1].id.value;
+    const checkedIds = () =>
+      (update.mock.calls[0] as [unknown, { id: { value: number[] } }])[1].id
+        .value;
 
     beforeEach(() => {
       update.mockReset();
-      tickets = [ticket(1), ticket(2), ticket(3, { status: ETicketStatus.USED, isCheckedIn: true })];
+      tickets = [
+        ticket(1),
+        ticket(2),
+        ticket(3, { status: ETicketStatus.USED, isCheckedIn: true }),
+      ];
       setup();
     });
 
@@ -406,10 +461,15 @@ describe('TicketService (Online Check-in & IDOR)', () => {
       ['TICKET_NOT_IN_ORDER', {}, {}, { ticketIds: [1, 99] }],
       ['BOOKING_NOT_PAID', { status: EBookingStatus.CANCELLED }, {}, {}],
       ['TICKET_WRONG_CINEMA', {}, { cinemaId: 6 }, {}],
-    ])('từ chối %s và không đánh dấu vé nào', async (code, booking, operator, dto) => {
-      setup(booking, operator);
-      await expect(service.checkInOrder('BK-1', 7, dto)).rejects.toMatchObject({ response: { error: { code } } });
-      expect(update).not.toHaveBeenCalled();
-    });
+    ])(
+      'từ chối %s và không đánh dấu vé nào',
+      async (code, booking, operator, dto) => {
+        setup(booking, operator);
+        await expect(
+          service.checkInOrder('BK-1', 7, dto),
+        ).rejects.toMatchObject({ response: { error: { code } } });
+        expect(update).not.toHaveBeenCalled();
+      },
+    );
   });
 });

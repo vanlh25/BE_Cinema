@@ -3,11 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { DAY_SECONDS } from './ai-advisor.constants';
-import {
-  IAdvisorReply,
-  ISavedChat,
-  ISuggestedMovie,
-} from './ai-advisor.types';
+import { IAdvisorReply, ISavedChat, ISuggestedMovie } from './ai-advisor.types';
 import { ChatHistoryItemDto, EChatRole } from './dto/chat.dto';
 import { AiChatMessage } from './entities/ai-chat-message.entity';
 import { AiChat } from './entities/ai-chat.entity';
@@ -66,9 +62,7 @@ export class ChatHistoryService {
       order: { id: 'DESC' },
       take: limit,
     });
-    return latest
-      .reverse()
-      .map(({ role, content }) => ({ role, content }));
+    return latest.reverse().map(({ role, content }) => ({ role, content }));
   }
 
   /**

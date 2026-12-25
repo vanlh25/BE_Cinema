@@ -1,7 +1,11 @@
 import { EntityManager } from 'typeorm';
 import { EMemberTier, EPointChange } from '../enums/loyalty.enum';
 import { changePoints } from './change-points';
-import { calculateEarnedPoints, findNextTier, resolveTier } from './member-tier';
+import {
+  calculateEarnedPoints,
+  findNextTier,
+  resolveTier,
+} from './member-tier';
 
 describe('member tiers', () => {
   it.each([

@@ -60,10 +60,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
         return;
       }
 
-      const message = this.extractHttpMessage(exceptionResponse, exception.message);
+      const message = this.extractHttpMessage(
+        exceptionResponse,
+        exception.message,
+      );
       const code = this.mapStatusToErrorCode(status);
 
-      if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      if (status >= Number(HttpStatus.INTERNAL_SERVER_ERROR)) {
         this.logger.error(
           `HTTP ${status} tại ${request.method} ${request.url}: ${message}`,
           exception.stack,
@@ -79,7 +82,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // Bước 2: Chuyển đổi lỗi truy vấn PostgreSQL phổ biến sang mã HTTP thân thiện, tránh lộ schema DB
     if (exception instanceof QueryFailedError) {
-      const driverError = exception.driverError as IPostgresDriverError | undefined;
+      const driverError = exception.driverError as
+        IPostgresDriverError | undefined;
       const pgCode = driverError?.code;
 
       this.logger.error(
@@ -103,7 +107,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           success: false,
           error: {
             code: 'RESOURCE_IN_USE',
-            message: 'Dữ liệu đang được sử dụng bởi bản ghi khác, không thể thực hiện thao tác',
+            message:
+              'Dữ liệu đang được sử dụng bởi bản ghi khác, không thể thực hiện thao tác',
           },
         });
         return;
@@ -169,7 +174,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
   }
 
   private mapStatusToErrorCode(status: number): string {
-    switch (status) {
+    switch (status as HttpStatus) {
       case HttpStatus.BAD_REQUEST:
         return 'VALIDATION_ERROR';
       case HttpStatus.UNAUTHORIZED:

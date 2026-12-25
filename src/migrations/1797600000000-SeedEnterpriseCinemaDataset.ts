@@ -377,10 +377,38 @@ const SEED_CINEMAS = [
 ] as const;
 
 const ROOM_BLUEPRINTS = [
-  { name: 'Phòng 01 - Standard', roomType: 'STANDARD', rows: 8, columns: 10, totalSeats: 80, isCouple: false },
-  { name: 'Phòng 02 - VIP Lounge', roomType: 'VIP', rows: 4, columns: 10, totalSeats: 40, isCouple: false },
-  { name: 'Phòng 03 - IMAX Laser', roomType: 'IMAX', rows: 10, columns: 12, totalSeats: 120, isCouple: false },
-  { name: 'Phòng 04 - Sweetbox Couple', roomType: 'COUPLE', rows: 2, columns: 10, totalSeats: 20, isCouple: true },
+  {
+    name: 'Phòng 01 - Standard',
+    roomType: 'STANDARD',
+    rows: 8,
+    columns: 10,
+    totalSeats: 80,
+    isCouple: false,
+  },
+  {
+    name: 'Phòng 02 - VIP Lounge',
+    roomType: 'VIP',
+    rows: 4,
+    columns: 10,
+    totalSeats: 40,
+    isCouple: false,
+  },
+  {
+    name: 'Phòng 03 - IMAX Laser',
+    roomType: 'IMAX',
+    rows: 10,
+    columns: 12,
+    totalSeats: 120,
+    isCouple: false,
+  },
+  {
+    name: 'Phòng 04 - Sweetbox Couple',
+    roomType: 'COUPLE',
+    rows: 2,
+    columns: 10,
+    totalSeats: 20,
+    isCouple: true,
+  },
 ] as const;
 
 const TICKET_PRICES = [
@@ -396,7 +424,9 @@ const TICKET_PRICES = [
 
 function dateOnlyOffsetDays(offsetDays: number): string {
   const d = new Date(Date.now() + offsetDays * 86400000);
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(d);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).format(d);
 }
 
 function vnDateTime(offsetDays: number, hour: number, minute: number): Date {
@@ -416,7 +446,9 @@ function getVietnamDayType(date: Date): 'WEEKDAY' | 'WEEKEND' {
 
 /** Cộng số ngày vào chuỗi YYYY-MM-DD, trả về cùng định dạng. */
 function addDays(date: string, days: number): string {
-  return new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+  return new Date(Date.parse(date) + days * 86400000)
+    .toISOString()
+    .slice(0, 10);
 }
 
 export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterface {
@@ -462,12 +494,17 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       userValues,
     )) as Array<{ id: number; email: string; role: string }>;
 
-    const userIdByEmail = new Map<string, number>(insertedUsers.map((u) => [u.email, u.id]));
+    const userIdByEmail = new Map<string, number>(
+      insertedUsers.map((u) => [u.email, u.id]),
+    );
     const staff01Id = userIdByEmail.get('staff01@gmail.com')!;
     const staff02Id = userIdByEmail.get('phamminhtuan.boxoffice@gmail.com')!;
     const user01Id = userIdByEmail.get('user01@gmail.com')!;
     const activeCustomers = insertedUsers.filter(
-      (u) => u.role === 'CUSTOMER' && u.email !== 'vuminhkhanh96@gmail.com' && u.email !== 'buitrungtin89@gmail.com',
+      (u) =>
+        u.role === 'CUSTOMER' &&
+        u.email !== 'vuminhkhanh96@gmail.com' &&
+        u.email !== 'buitrungtin89@gmail.com',
     );
 
     // 2. Nạp 6 cụm rạp chiếu phim
@@ -531,7 +568,10 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
     }>;
 
     // 4. Sinh toàn bộ ghế vật lý cho 24 phòng theo batch (kèm vài ghế MAINTENANCE thực tế)
-    const seatsByRoom = new Map<number, Array<{ id: number; label: string; status: string }>>();
+    const seatsByRoom = new Map<
+      number,
+      Array<{ id: number; label: string; status: string }>
+    >();
     for (const room of insertedRooms) {
       const seatVals: unknown[] = [];
       const seatPhs: string[] = [];
@@ -545,8 +585,16 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
             (room.roomType === 'VIP' && label === 'B8') ||
             (room.roomType === 'IMAX' && label === 'E6');
           const base = sIdx * 5;
-          seatPhs.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`);
-          seatVals.push(room.id, rowChar, c, label, isMaint ? 'MAINTENANCE' : 'EMPTY');
+          seatPhs.push(
+            `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`,
+          );
+          seatVals.push(
+            room.id,
+            rowChar,
+            c,
+            label,
+            isMaint ? 'MAINTENANCE' : 'EMPTY',
+          );
           sIdx++;
         }
       }
@@ -573,14 +621,27 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
        ON CONFLICT ("roomType", "dayType") DO UPDATE SET "price" = EXCLUDED."price"
        RETURNING id, "roomType", "dayType", price`,
       tpVals,
-    )) as Array<{ id: number; roomType: string; dayType: string; price: number }>;
+    )) as Array<{
+      id: number;
+      roomType: string;
+      dayType: string;
+      price: number;
+    }>;
 
     const priceMap = new Map<string, { id: number; price: number }>(
-      insertedPrices.map((p) => [`${p.roomType}:${p.dayType}`, { id: p.id, price: p.price }]),
+      insertedPrices.map((p) => [
+        `${p.roomType}:${p.dayType}`,
+        { id: p.id, price: p.price },
+      ]),
     );
 
     // 6. Nạp toàn bộ phim thật (100% poster Cloudinary đã upload trước) theo batch 50 phim/lượt
-    const insertedMovies: Array<{ id: number; title: string; durationMinutes: number; status: string }> = [];
+    const insertedMovies: Array<{
+      id: number;
+      title: string;
+      durationMinutes: number;
+      status: string;
+    }> = [];
     const MOVIE_BATCH_SIZE = 50;
     for (let start = 0; start < SEED_MOVIES.length; start += MOVIE_BATCH_SIZE) {
       const batch = SEED_MOVIES.slice(start, start + MOVIE_BATCH_SIZE);
@@ -619,32 +680,55 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
          VALUES ${mPhs.join(', ')}
          RETURNING id, title, "durationMinutes", status`,
         mVals,
-      )) as Array<{ id: number; title: string; durationMinutes: number; status: string }>;
+      )) as Array<{
+        id: number;
+        title: string;
+        durationMinutes: number;
+        status: string;
+      }>;
       insertedMovies.push(...batchRows);
     }
 
-    const nowShowingMovies = insertedMovies.filter((m) => m.status === 'NOW_SHOWING');
+    const nowShowingMovies = insertedMovies.filter(
+      (m) => m.status === 'NOW_SHOWING',
+    );
 
     // 7. Nạp 12 sản phẩm bắp nước & combo (100% ảnh Cloudinary đã upload trước)
     const cVals: unknown[] = [];
     const cPhs: string[] = [];
     SEED_CONCESSIONS.forEach((c, idx) => {
       const base = idx * 6;
-      cPhs.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`);
-      cVals.push(c.name, c.description, c.imageUrl, c.price, c.stockQuantity, c.isActive);
+      cPhs.push(
+        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`,
+      );
+      cVals.push(
+        c.name,
+        c.description,
+        c.imageUrl,
+        c.price,
+        c.stockQuantity,
+        c.isActive,
+      );
     });
     const insertedConcessions = (await queryRunner.query(
       `INSERT INTO "concession_products" ("name", "description", "imageUrl", "price", "stockQuantity", "isActive")
        VALUES ${cPhs.join(', ')}
        RETURNING id, name, price, "stockQuantity", "isActive"`,
       cVals,
-    )) as Array<{ id: number; name: string; price: number; stockQuantity: number; isActive: boolean }>;
+    )) as Array<{
+      id: number;
+      name: string;
+      price: number;
+      stockQuantity: number;
+      isActive: boolean;
+    }>;
 
     // 8. Nạp 10 chương trình khuyến mãi đa trạng thái thực tế
     const promotionsData = [
       {
         code: 'CINEPULSE20',
-        description: 'Giảm 20% tổng giá trị đơn vé và bắp nước cho thành viên đặt trực tuyến.',
+        description:
+          'Giảm 20% tổng giá trị đơn vé và bắp nước cho thành viên đặt trực tuyến.',
         discountType: 'PERCENTAGE',
         discountValue: 20,
         movieId: null,
@@ -656,7 +740,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       },
       {
         code: 'GIAM30K',
-        description: 'Giảm ngay 30.000₫ cho mọi suất chiếu từ Thứ 2 đến Chủ Nhật tại toàn hệ thống.',
+        description:
+          'Giảm ngay 30.000₫ cho mọi suất chiếu từ Thứ 2 đến Chủ Nhật tại toàn hệ thống.',
         discountType: 'FIXED_AMOUNT',
         discountValue: 30000,
         movieId: null,
@@ -680,7 +765,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       },
       {
         code: 'WEEKEND15',
-        description: 'Giảm 15% không giới hạn lượt sử dụng cho các buổi chiếu cuối tuần.',
+        description:
+          'Giảm 15% không giới hạn lượt sử dụng cho các buổi chiếu cuối tuần.',
         discountType: 'PERCENTAGE',
         discountValue: 15,
         movieId: null,
@@ -692,7 +778,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       },
       {
         code: 'MEMBER10',
-        description: 'Tri ân khách hàng thân thiết CinePulse: giảm 10% mọi đơn đặt vé online.',
+        description:
+          'Tri ân khách hàng thân thiết CinePulse: giảm 10% mọi đơn đặt vé online.',
         discountType: 'PERCENTAGE',
         discountValue: 10,
         movieId: null,
@@ -789,7 +876,9 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
        RETURNING id, code`,
       pVals,
     )) as Array<{ id: number; code: string }>;
-    const promoIdByCode = new Map<string, number>(insertedPromotions.map((p) => [p.code, p.id]));
+    const promoIdByCode = new Map<string, number>(
+      insertedPromotions.map((p) => [p.code, p.id]),
+    );
 
     // 9. Tạo lịch chiếu thực tế không trùng lịch:
     //    - 2 suất chiếu sắp mở cửa (+25 phút) dùng ngay cho Staff Check-in QR & Booking live
@@ -828,7 +917,9 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       const preShow = 10;
       const postBuffer = 15;
       const movieStart = new Date(publicStart.getTime() + preShow * 60000);
-      const movieEnd = new Date(movieStart.getTime() + movie.durationMinutes * 60000);
+      const movieEnd = new Date(
+        movieStart.getTime() + movie.durationMinutes * 60000,
+      );
       const roomRelease = new Date(movieEnd.getTime() + postBuffer * 60000);
       const format: 'FORMAT_2D' | 'FORMAT_3D' | 'IMAX' =
         room.roomType === 'IMAX'
@@ -854,18 +945,41 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
 
     // 9a. 2 suất chiếu trong khung giờ check-in ngay hôm nay (+25 phút và +30 phút)
     const nowMs = Date.now();
-    const checkinStart1 = new Date(Math.ceil((nowMs + 25 * 60000) / 60000) * 60000);
-    const checkinStart2 = new Date(Math.ceil((nowMs + 30 * 60000) / 60000) * 60000);
-    pushShowtime(nowShowingMovies[0], activeRooms[0], checkinStart1, 'SCHEDULED', 'CHECKIN_1');
-    pushShowtime(nowShowingMovies[1], activeRooms[1], checkinStart2, 'SCHEDULED', 'CHECKIN_2');
+    const checkinStart1 = new Date(
+      Math.ceil((nowMs + 25 * 60000) / 60000) * 60000,
+    );
+    const checkinStart2 = new Date(
+      Math.ceil((nowMs + 30 * 60000) / 60000) * 60000,
+    );
+    pushShowtime(
+      nowShowingMovies[0],
+      activeRooms[0],
+      checkinStart1,
+      'SCHEDULED',
+      'CHECKIN_1',
+    );
+    pushShowtime(
+      nowShowingMovies[1],
+      activeRooms[1],
+      checkinStart2,
+      'SCHEDULED',
+      'CHECKIN_2',
+    );
 
     // 9b. 75 suất chiếu lịch sử (COMPLETED) trong 25 ngày qua
     const pastHours = [10, 14, 19];
     for (let dayOffset = -25; dayOffset <= -1; dayOffset++) {
       for (let slotIdx = 0; slotIdx < pastHours.length; slotIdx++) {
-        const movie = nowShowingMovies[(Math.abs(dayOffset) * 3 + slotIdx) % 18];
-        const room = activeRooms[(Math.abs(dayOffset) + slotIdx * 4) % activeRooms.length];
-        pushShowtime(movie, room, vnDateTime(dayOffset, pastHours[slotIdx], 0), 'COMPLETED');
+        const movie =
+          nowShowingMovies[(Math.abs(dayOffset) * 3 + slotIdx) % 18];
+        const room =
+          activeRooms[(Math.abs(dayOffset) + slotIdx * 4) % activeRooms.length];
+        pushShowtime(
+          movie,
+          room,
+          vnDateTime(dayOffset, pastHours[slotIdx], 0),
+          'COMPLETED',
+        );
       }
     }
 
@@ -895,7 +1009,11 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       status: string;
     }> = [];
     const SHOWTIME_BATCH = 40;
-    for (let start = 0; start < showtimesToInsert.length; start += SHOWTIME_BATCH) {
+    for (
+      let start = 0;
+      start < showtimesToInsert.length;
+      start += SHOWTIME_BATCH
+    ) {
       const batch = showtimesToInsert.slice(start, start + SHOWTIME_BATCH);
       const stVals: unknown[] = [];
       const stPhs: string[] = [];
@@ -922,25 +1040,44 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
          VALUES ${stPhs.join(', ')}
          RETURNING id, "movieId", "roomId", "publicStartTime", status`,
         stVals,
-      )) as Array<{ id: number; movieId: number; roomId: number; publicStartTime: Date; status: string }>;
+      )) as Array<{
+        id: number;
+        movieId: number;
+        roomId: number;
+        publicStartTime: Date;
+        status: string;
+      }>;
       insertedShowtimes.push(...rows);
     }
 
     const roomById = new Map(insertedRooms.map((r) => [r.id, r]));
     const checkinShowtime1 = insertedShowtimes[0];
     const checkinShowtime2 = insertedShowtimes[1];
-    const completedShowtimes = insertedShowtimes.filter((s) => s.status === 'COMPLETED');
+    const completedShowtimes = insertedShowtimes.filter(
+      (s) => s.status === 'COMPLETED',
+    );
     const futureScheduledShowtimes = insertedShowtimes.filter(
-      (s) => s.status === 'SCHEDULED' && s.id !== checkinShowtime1.id && s.id !== checkinShowtime2.id,
+      (s) =>
+        s.status === 'SCHEDULED' &&
+        s.id !== checkinShowtime1.id &&
+        s.id !== checkinShowtime2.id,
     );
 
     // 10. Tạo dữ liệu đơn đặt vé, thanh toán, giữ ghế, vé QR và bắp nước đầy đủ ngữ cảnh thực tế
     let bookingSeq = 1001;
     const usedShowtimeSeats = new Set<string>();
-    const activeConcessions = insertedConcessions.filter((c) => c.isActive && c.stockQuantity > 0);
+    const activeConcessions = insertedConcessions.filter(
+      (c) => c.isActive && c.stockQuantity > 0,
+    );
 
-    const pickFreeSeats = (showtimeId: number, roomId: number, count: number): Array<{ id: number; label: string }> => {
-      const roomSeats = (seatsByRoom.get(roomId) ?? []).filter((s) => s.status === 'EMPTY');
+    const pickFreeSeats = (
+      showtimeId: number,
+      roomId: number,
+      count: number,
+    ): Array<{ id: number; label: string }> => {
+      const roomSeats = (seatsByRoom.get(roomId) ?? []).filter(
+        (s) => s.status === 'EMPTY',
+      );
       const picked: Array<{ id: number; label: string }> = [];
       for (const seat of roomSeats) {
         const key = `${showtimeId}:${seat.id}`;
@@ -970,17 +1107,29 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       expiredAt?: Date | null;
     }) => {
       const room = roomById.get(opts.showtime.roomId)!;
-      const dayType = getVietnamDayType(new Date(opts.showtime.publicStartTime));
+      const dayType = getVietnamDayType(
+        new Date(opts.showtime.publicStartTime),
+      );
       const priceEntry = priceMap.get(`${room.roomType}:${dayType}`)!;
-      const seats = pickFreeSeats(opts.showtime.id, opts.showtime.roomId, opts.seatCount);
+      const seats = pickFreeSeats(
+        opts.showtime.id,
+        opts.showtime.roomId,
+        opts.seatCount,
+      );
       if (seats.length === 0) return null;
 
       const ticketSubtotal = priceEntry.price * seats.length;
-      const concessionItem = opts.withConcession ? activeConcessions[bookingSeq % activeConcessions.length] : null;
+      const concessionItem = opts.withConcession
+        ? activeConcessions[bookingSeq % activeConcessions.length]
+        : null;
       const concessionQty = concessionItem ? 1 + (bookingSeq % 2) : 0;
-      const concessionSubtotal = concessionItem ? concessionItem.price * concessionQty : 0;
+      const concessionSubtotal = concessionItem
+        ? concessionItem.price * concessionQty
+        : 0;
       const grossTotal = ticketSubtotal + concessionSubtotal;
-      const promoId = opts.promotionCode ? (promoIdByCode.get(opts.promotionCode) ?? null) : null;
+      const promoId = opts.promotionCode
+        ? (promoIdByCode.get(opts.promotionCode) ?? null)
+        : null;
       const promoDiscount =
         opts.promotionCode === 'CINEPULSE20'
           ? Math.floor(grossTotal * 0.2)
@@ -1016,7 +1165,11 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
 
       // Ghi nhận giao dịch thanh toán tương ứng
       const paymentStatus =
-        opts.status === 'PAID' ? 'SUCCESS' : opts.status === 'PENDING' ? 'PENDING' : 'FAILED';
+        opts.status === 'PAID'
+          ? 'SUCCESS'
+          : opts.status === 'PENDING'
+            ? 'PENDING'
+            : 'FAILED';
       const channel = opts.source === 'OFFLINE' ? 'COUNTER' : 'ONLINE';
       await queryRunner.query(
         `INSERT INTO "payments" ("bookingId", "method", "channel", "amount", "createdAt", "updatedAt", "transactionCode", "status", "paymentDate", "gatewayOrderId")
@@ -1029,7 +1182,9 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
           opts.createdAt,
           opts.status === 'PAID' ? `TXN-${bookingCode}` : null,
           paymentStatus,
-          opts.status === 'PAID' ? new Date(opts.createdAt.getTime() + 90000) : null,
+          opts.status === 'PAID'
+            ? new Date(opts.createdAt.getTime() + 90000)
+            : null,
           `${opts.method}-${bookingCode}`,
         ],
       );
@@ -1039,7 +1194,13 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
         await queryRunner.query(
           `INSERT INTO "booking_concessions" ("bookingId", "productId", "quantity", "unitPrice", "subtotal")
            VALUES ($1, $2, $3, $4, $5)`,
-          [bookingId, concessionItem.id, concessionQty, concessionItem.price, concessionSubtotal],
+          [
+            bookingId,
+            concessionItem.id,
+            concessionQty,
+            concessionItem.price,
+            concessionSubtotal,
+          ],
         );
       }
 
@@ -1047,12 +1208,21 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       const holdOwnerId = opts.userId ?? opts.staffId ?? staff01Id;
       if (opts.status === 'PAID' || opts.status === 'PENDING') {
         const holdStatus = opts.status === 'PAID' ? 'CONFIRMED' : 'HOLDING';
-        const holdExp = opts.expiredAt ?? new Date(opts.createdAt.getTime() + 15 * 60000);
+        const holdExp =
+          opts.expiredAt ?? new Date(opts.createdAt.getTime() + 15 * 60000);
         for (const seat of seats) {
           await queryRunner.query(
             `INSERT INTO "seat_holds" ("bookingId", "showtimeId", "seatId", "userId", "heldAt", "expiredAt", "status")
              VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [bookingId, opts.showtime.id, seat.id, holdOwnerId, opts.createdAt, holdExp, holdStatus],
+            [
+              bookingId,
+              opts.showtime.id,
+              seat.id,
+              holdOwnerId,
+              opts.createdAt,
+              holdExp,
+              holdStatus,
+            ],
           );
         }
       }
@@ -1061,7 +1231,9 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       if (opts.status === 'PAID') {
         const ticketStatus = opts.checkedIn ? 'USED' : 'ACTIVE';
         const checkedInAt = opts.checkedIn
-          ? new Date(new Date(opts.showtime.publicStartTime).getTime() - 15 * 60000)
+          ? new Date(
+              new Date(opts.showtime.publicStartTime).getTime() - 15 * 60000,
+            )
           : null;
         for (const seat of seats) {
           const qrCode = `TKT-${bookingCode}-${seat.label}`;
@@ -1089,12 +1261,19 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
     };
 
     // 10a. 36 đơn lịch sử PAID trải đều 24 ngày qua (phục vụ biểu đồ doanh thu + thống kê phim + lịch sử soát vé)
-    const methods: Array<'MOMO' | 'VNPAY' | 'PAYPAL' | 'CASH'> = ['MOMO', 'VNPAY', 'PAYPAL', 'CASH'];
+    const methods: Array<'MOMO' | 'VNPAY' | 'PAYPAL' | 'CASH'> = [
+      'MOMO',
+      'VNPAY',
+      'PAYPAL',
+      'CASH',
+    ];
     for (let i = 0; i < Math.min(36, completedShowtimes.length); i++) {
       const st = completedShowtimes[i];
       const isPos = i % 4 === 3;
       const customer = activeCustomers[i % activeCustomers.length];
-      const createdAt = new Date(new Date(st.publicStartTime).getTime() - 3 * 3600000);
+      const createdAt = new Date(
+        new Date(st.publicStartTime).getTime() - 3 * 3600000,
+      );
       await createSeedBooking({
         userId: isPos && i % 8 === 7 ? null : customer.id, // Gồm cả khách vãng lai POS không gắn userId
         staffId: isPos ? (i % 2 === 0 ? staff01Id : staff02Id) : null,
@@ -1104,7 +1283,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
         source: isPos ? 'OFFLINE' : 'ONLINE',
         method: methods[i % methods.length],
         withConcession: i % 2 === 0,
-        promotionCode: i % 5 === 0 ? 'CINEPULSE20' : i % 7 === 0 ? 'GIAM30K' : undefined,
+        promotionCode:
+          i % 5 === 0 ? 'CINEPULSE20' : i % 7 === 0 ? 'GIAM30K' : undefined,
         pointsUsed: i % 6 === 0 ? 5000 : 0,
         checkedIn: i % 5 !== 4, // 80% đã soát vé, 20% khách không đến (no-show)
         checkedInByStaffId: i % 2 === 0 ? staff01Id : staff02Id,
@@ -1200,7 +1380,10 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
 
     // 10d. 3 đơn CANCELLED & 3 đơn EXPIRED để đầy đủ ngữ cảnh lịch sử đơn
     for (let i = 0; i < 3; i++) {
-      const cust = i === 0 ? user01Id : activeCustomers[(i + 2) % activeCustomers.length].id;
+      const cust =
+        i === 0
+          ? user01Id
+          : activeCustomers[(i + 2) % activeCustomers.length].id;
       await createSeedBooking({
         userId: cust,
         staffId: null,
@@ -1233,7 +1416,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       {
         userId: user01Id,
         subject: 'Đặt vé thành công — Vé QR đã sẵn sàng',
-        content: 'Đơn đặt vé cho suất chiếu hôm nay đã được xác nhận thanh toán. Mở mục Vé của tôi để xuất trình mã QR tại cổng soát vé.',
+        content:
+          'Đơn đặt vé cho suất chiếu hôm nay đã được xác nhận thanh toán. Mở mục Vé của tôi để xuất trình mã QR tại cổng soát vé.',
         type: 'TICKET_CONFIRM',
         link: '/account/tickets',
         isRead: false,
@@ -1242,7 +1426,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       {
         userId: user01Id,
         subject: 'Nhắc lịch chiếu phim hôm nay',
-        content: 'Suất chiếu của bạn sắp mở cửa đón khách tại CinePulse Vincom Đồng Khởi. Vui lòng có mặt trước giờ chiếu 15 phút.',
+        content:
+          'Suất chiếu của bạn sắp mở cửa đón khách tại CinePulse Vincom Đồng Khởi. Vui lòng có mặt trước giờ chiếu 15 phút.',
         type: 'SHOWTIME_REMINDER',
         link: '/account/tickets',
         isRead: false,
@@ -1251,7 +1436,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       {
         userId: user01Id,
         subject: 'Ưu đãi thành viên tháng này: Nhập mã CINEPULSE20',
-        content: 'Giảm ngay 20% cho lần đặt vé tiếp theo trên toàn hệ thống rạp CinePulse.',
+        content:
+          'Giảm ngay 20% cho lần đặt vé tiếp theo trên toàn hệ thống rạp CinePulse.',
         type: 'PROMOTION',
         link: '/promotions',
         isRead: false,
@@ -1260,7 +1446,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       {
         userId: user01Id,
         subject: 'Cộng điểm tích lũy thành công',
-        content: 'Tài khoản của bạn đã được cộng thêm điểm thưởng từ đơn đặt vé vừa hoàn tất.',
+        content:
+          'Tài khoản của bạn đã được cộng thêm điểm thưởng từ đơn đặt vé vừa hoàn tất.',
         type: 'ACCOUNT',
         link: '/account/profile',
         isRead: true,
@@ -1269,7 +1456,8 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       {
         userId: user01Id,
         subject: 'Chào mừng đến với hệ thống CinePulse',
-        content: 'Cảm ơn bạn đã đăng ký tài khoản thành viên. Tích lũy 10% giá trị mỗi đơn hàng để đổi ưu đãi lên đến 20%.',
+        content:
+          'Cảm ơn bạn đã đăng ký tài khoản thành viên. Tích lũy 10% giá trị mỗi đơn hàng để đổi ưu đãi lên đến 20%.',
         type: 'SYSTEM',
         link: '/movies',
         isRead: true,
@@ -1281,7 +1469,10 @@ export class SeedEnterpriseCinemaDataset1797600000000 implements MigrationInterf
       const cust = activeCustomers[(i + 1) % activeCustomers.length];
       notificationsSeed.push({
         userId: cust.id,
-        subject: i % 2 === 0 ? 'Xác nhận đặt vé thành công' : 'Ưu đãi vé xem phim cuối tuần',
+        subject:
+          i % 2 === 0
+            ? 'Xác nhận đặt vé thành công'
+            : 'Ưu đãi vé xem phim cuối tuần',
         content:
           i % 2 === 0
             ? 'Vé điện tử kèm mã QR đã được gửi tới tài khoản và hộp thư của bạn.'

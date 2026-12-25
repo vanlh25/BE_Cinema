@@ -31,7 +31,11 @@ interface IPayPalOrderResponse {
   status?: string;
   purchase_units?: Array<{
     payments?: {
-      captures?: Array<{ id?: string; status?: string; amount?: IPayPalAmount }>;
+      captures?: Array<{
+        id?: string;
+        status?: string;
+        amount?: IPayPalAmount;
+      }>;
     };
   }>;
   details?: Array<{ issue?: string }>;

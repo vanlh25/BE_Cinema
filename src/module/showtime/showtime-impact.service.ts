@@ -3,10 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, QueryFailedError } from 'typeorm';
 import { CustomException } from '../../core/exceptions/custom.exception';
-import {
-  EBookingStatus,
-  ESeatHoldStatus,
-} from '../booking/enums/booking.enum';
+import { EBookingStatus, ESeatHoldStatus } from '../booking/enums/booking.enum';
 import { Showtime } from './entities/showtime.entity';
 import { EShowtimeStatus } from './enums/EShowTimeStatus.enum';
 
@@ -57,12 +54,9 @@ export class ShowtimeImpactService {
         'booking.status IN (:...orderStatuses)',
         { orderStatuses: [EBookingStatus.PENDING, EBookingStatus.PAID] },
       )
-      .leftJoin(
-        'booking.seatHolds',
-        'hold',
-        'hold.status = :confirmed',
-        { confirmed: ESeatHoldStatus.CONFIRMED },
-      )
+      .leftJoin('booking.seatHolds', 'hold', 'hold.status = :confirmed', {
+        confirmed: ESeatHoldStatus.CONFIRMED,
+      })
       .select('showtime.id', 'id')
       // Một đơn có nhiều ghế nên phải đếm đơn không trùng
       .addSelect('COUNT(DISTINCT booking.id)', 'orderCount')

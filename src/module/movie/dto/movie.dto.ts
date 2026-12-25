@@ -27,9 +27,10 @@ const toTextList = ({ value }: { value: unknown }): string[] | undefined => {
   if (value === undefined) {
     return undefined;
   }
-  const items: unknown[] = Array.isArray(value)
-    ? value
-    : String(value).split(',');
+  if (typeof value !== 'string' && !Array.isArray(value)) {
+    return [];
+  }
+  const items: unknown[] = Array.isArray(value) ? value : value.split(',');
   return items.map((item) => String(item).trim()).filter(Boolean);
 };
 

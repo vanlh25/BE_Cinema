@@ -10,8 +10,7 @@ import { MailService } from './mail.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
         // Ép kiểu số nguyên cho MAIL_PORT vì giá trị đọc từ .env luôn là string ở runtime
-        const mailPort =
-          Number(config.get<string>(ENV_VARS.MAIL_PORT)) || 587;
+        const mailPort = Number(config.get<string>(ENV_VARS.MAIL_PORT)) || 587;
 
         return {
           transport: {

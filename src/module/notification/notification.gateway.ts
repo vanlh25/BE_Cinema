@@ -135,7 +135,10 @@ export class NotificationGateway
     this.logger.debug(`[new-notification] emitted to room=${room}`);
   }
 
-  private async joinOwnerRoom(client: ISocketWithUser, userId: number): Promise<void> {
+  private async joinOwnerRoom(
+    client: ISocketWithUser,
+    userId: number,
+  ): Promise<void> {
     await client.join(this.getRoomName(userId));
     // Client chỉ tải lại sau khi đã vào room, tránh mất sự kiện trong lúc xác thực.
     client.emit('joined', {

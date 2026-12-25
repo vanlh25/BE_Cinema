@@ -26,9 +26,9 @@ describe('ReviewService', () => {
 
   it('lets only customers whose show has ended write a review', async () => {
     hasWatched = false;
-    await expect(
-      service.saveReview(9, 3, { rating: 5 }),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.saveReview(9, 3, { rating: 5 })).rejects.toMatchObject(
+      { status: 403 },
+    );
     expect(upsert).not.toHaveBeenCalled();
     expect(conditions.join(' ')).toContain('movieEndTime < now()');
   });
@@ -47,6 +47,10 @@ describe('ReviewService', () => {
     await expect(service.deleteMyReview(9, 3)).rejects.toMatchObject({
       status: 404,
     });
-    expect(remove).toHaveBeenCalledWith({ userId: 9, movieId: 3, isHidden: false });
+    expect(remove).toHaveBeenCalledWith({
+      userId: 9,
+      movieId: 3,
+      isHidden: false,
+    });
   });
 });

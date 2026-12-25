@@ -12,6 +12,8 @@ export class PreventShowtimeOverlap1797900000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "showtimes" DROP CONSTRAINT "EXCL_showtimes_room_time"`);
+    await queryRunner.query(
+      `ALTER TABLE "showtimes" DROP CONSTRAINT "EXCL_showtimes_room_time"`,
+    );
   }
 }

@@ -245,7 +245,9 @@ export class MomoService {
       return unpaidResult(EGatewayState.PENDING);
     }
     return unpaidResult(
-      MOMO_FAILED_CODES.has(code) ? EGatewayState.FAILED : EGatewayState.UNKNOWN,
+      MOMO_FAILED_CODES.has(code)
+        ? EGatewayState.FAILED
+        : EGatewayState.UNKNOWN,
     );
   }
 

@@ -30,8 +30,7 @@ function findWriteRoutes(): Array<{ route: string; roles: EUserRole[] }> {
       return Object.getOwnPropertyNames(prototype).flatMap((name) => {
         const handler = prototype[name];
         const method = Reflect.getMetadata(METHOD_METADATA, handler) as
-          | RequestMethod
-          | undefined;
+          RequestMethod | undefined;
         if (method === undefined || method === RequestMethod.GET) return [];
         const path = Reflect.getMetadata(PATH_METADATA, handler) as string;
         const roles = (Reflect.getMetadata(ROLES_KEY, handler) ??
@@ -88,7 +87,11 @@ describe('audit log', () => {
     const interceptor = new AuditInterceptor({
       record,
     } as unknown as AuditService);
-    const run = (role: EUserRole, next: CallHandler, path = '/movies/create-movie') =>
+    const run = (
+      role: EUserRole,
+      next: CallHandler,
+      path = '/movies/create-movie',
+    ) =>
       firstValueFrom(
         interceptor.intercept(
           {
@@ -127,7 +130,9 @@ describe('audit log', () => {
       await run(EUserRole.CUSTOMER, success);
       await run(EUserRole.ADMIN, success, '/bookings/staff/quote');
       await expect(
-        run(EUserRole.ADMIN, { handle: () => throwError(() => new Error('x')) }),
+        run(EUserRole.ADMIN, {
+          handle: () => throwError(() => new Error('x')),
+        }),
       ).rejects.toThrow('x');
       expect(record).not.toHaveBeenCalled();
     });

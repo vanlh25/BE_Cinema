@@ -17,7 +17,11 @@ import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.
 import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
 import { EUserRole } from '../users/enums/user.enum';
-import { CloseShiftDto, GetShiftsQueryDto, OpenShiftDto } from './dto/shift.dto';
+import {
+  CloseShiftDto,
+  GetShiftsQueryDto,
+  OpenShiftDto,
+} from './dto/shift.dto';
 import { IShiftSummary, ShiftService } from './shift.service';
 
 @Controller('shifts')

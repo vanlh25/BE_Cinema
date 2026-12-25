@@ -29,7 +29,10 @@ import {
   PaymentService,
 } from './payment.service';
 import type { IMoMoIpnPayload } from './services/momo.service';
-import { IResendResult, TicketEmailService } from './services/ticket-email.service';
+import {
+  IResendResult,
+  TicketEmailService,
+} from './services/ticket-email.service';
 import type { VnpayQueryParams } from './services/vnpay.service';
 
 @Controller('payments')

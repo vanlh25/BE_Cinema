@@ -34,9 +34,11 @@ export interface IMovieReviewsResponse extends IMovieRating {
 
 export interface IMyReviewResponse {
   canReview: boolean;
-  review: (Pick<IReviewItem, 'id' | 'rating' | 'comment'> & {
-    isHidden: boolean;
-  }) | null;
+  review:
+    | (Pick<IReviewItem, 'id' | 'rating' | 'comment'> & {
+        isHidden: boolean;
+      })
+    | null;
 }
 
 export interface IAdminReviewItem extends IReviewItem {

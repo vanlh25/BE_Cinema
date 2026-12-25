@@ -1,18 +1,28 @@
 import { EBookingStatus } from '../../booking/enums/booking.enum';
-import { EGatewayState, EPaymentMethod, EPaymentStatus } from '../enums/payment.enum';
+import {
+  EGatewayState,
+  EPaymentMethod,
+  EPaymentStatus,
+} from '../enums/payment.enum';
 import { unpaidResult } from '../interfaces/gateway-result.interface';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { PaymentReconcileService } from './payment-reconcile.service';
 
-const paid = { state: EGatewayState.PAID, amount: 90000, transactionCode: 'G1' };
+const paid = {
+  state: EGatewayState.PAID,
+  amount: 90000,
+  transactionCode: 'G1',
+};
 
 describe('PaymentReconcileService', () => {
   const transactionRepo = { update: jest.fn(), find: jest.fn() };
   const bookingRepo = { findOne: jest.fn(), find: jest.fn() };
   const seatHoldRepo = { find: jest.fn(), update: jest.fn() };
   const settlement = {
-    settlePaidTransaction: jest.fn(), markAttemptFailed: jest.fn(),
-    expireBooking: jest.fn(), broadcastSeatUpdate: jest.fn(),
+    settlePaidTransaction: jest.fn(),
+    markAttemptFailed: jest.fn(),
+    expireBooking: jest.fn(),
+    broadcastSeatUpdate: jest.fn(),
   };
   const momo = { queryPayment: jest.fn() };
   const vnpay = { queryPayment: jest.fn() };
@@ -23,24 +33,46 @@ describe('PaymentReconcileService', () => {
 
   const attempt = (method: EPaymentMethod) =>
     ({
-      id: 5, bookingId: 1, method, amount: 90000, gatewayOrderCode: 'BK-1-AAA',
-      gatewayOrderId: 'PP-1', gatewayCreatedAt: new Date(0), status: EPaymentStatus.PENDING_PAYMENT,
+      id: 5,
+      bookingId: 1,
+      method,
+      amount: 90000,
+      gatewayOrderCode: 'BK-1-AAA',
+      gatewayOrderId: 'PP-1',
+      gatewayCreatedAt: new Date(0),
+      status: EPaymentStatus.PENDING_PAYMENT,
     }) as PaymentTransaction;
 
   beforeEach(() => {
     jest.resetAllMocks();
     redis.acquireLock.mockResolvedValue(true);
     seatHoldRepo.find.mockResolvedValue([]);
-    const deps = [transactionRepo, bookingRepo, seatHoldRepo, settlement, momo, vnpay, paypal, stripe, redis];
+    const deps = [
+      transactionRepo,
+      bookingRepo,
+      seatHoldRepo,
+      settlement,
+      momo,
+      vnpay,
+      paypal,
+      stripe,
+      redis,
+    ];
     service = new PaymentReconcileService(
-      ...(deps as unknown as ConstructorParameters<typeof PaymentReconcileService>),
+      ...(deps as unknown as ConstructorParameters<
+        typeof PaymentReconcileService
+      >),
     );
   });
 
   it('settles a paid MoMo link without any callback', async () => {
     momo.queryPayment.mockResolvedValue(paid);
     await service.checkTransaction(attempt(EPaymentMethod.MOMO));
-    expect(settlement.settlePaidTransaction).toHaveBeenCalledWith(5, 90000, 'G1');
+    expect(settlement.settlePaidTransaction).toHaveBeenCalledWith(
+      5,
+      90000,
+      'G1',
+    );
   });
 
   it.each([EGatewayState.PENDING, EGatewayState.UNKNOWN] as const)(
@@ -56,7 +88,10 @@ describe('PaymentReconcileService', () => {
   it('captures an approved PayPal order only while the order can still be paid', async () => {
     paypal.queryPayment.mockResolvedValue(unpaidResult(EGatewayState.APPROVED));
     paypal.captureOrder.mockResolvedValue(paid);
-    bookingRepo.findOne.mockResolvedValueOnce({ status: EBookingStatus.PENDING, totalAmount: 90000 });
+    bookingRepo.findOne.mockResolvedValueOnce({
+      status: EBookingStatus.PENDING,
+      totalAmount: 90000,
+    });
     await service.checkTransaction(attempt(EPaymentMethod.PAYPAL));
     expect(paypal.captureOrder).toHaveBeenCalledWith('PP-1', 'BK-1-AAA', 90000);
 
@@ -76,14 +111,20 @@ describe('PaymentReconcileService', () => {
   it('closes a Stripe page once the order can no longer be paid', async () => {
     stripe.queryPayment.mockResolvedValue(unpaidResult(EGatewayState.PENDING));
     stripe.closeSession.mockResolvedValue(unpaidResult(EGatewayState.FAILED));
-    const open = { status: EBookingStatus.PENDING, totalAmount: 90000, expiredAt: new Date(Date.now() + 60_000) };
+    const open = {
+      status: EBookingStatus.PENDING,
+      totalAmount: 90000,
+      expiredAt: new Date(Date.now() + 60_000),
+    };
     bookingRepo.findOne.mockResolvedValueOnce(open);
     await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
     expect(stripe.closeSession).not.toHaveBeenCalled();
     expect(settlement.markAttemptFailed).not.toHaveBeenCalled();
 
     for (const change of [
-      { status: EBookingStatus.EXPIRED }, { totalAmount: 120000 }, { expiredAt: new Date(Date.now() - 1000) },
+      { status: EBookingStatus.EXPIRED },
+      { totalAmount: 120000 },
+      { expiredAt: new Date(Date.now() - 1000) },
     ]) {
       bookingRepo.findOne.mockResolvedValueOnce({ ...open, ...change });
       await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
@@ -96,23 +137,32 @@ describe('PaymentReconcileService', () => {
   it('keeps the money when the customer paid just before the Stripe page was closed', async () => {
     stripe.queryPayment.mockResolvedValue(unpaidResult(EGatewayState.PENDING));
     stripe.closeSession.mockResolvedValue(paid);
-    bookingRepo.findOne.mockResolvedValueOnce({ status: EBookingStatus.EXPIRED, totalAmount: 90000 });
+    bookingRepo.findOne.mockResolvedValueOnce({
+      status: EBookingStatus.EXPIRED,
+      totalAmount: 90000,
+    });
     await service.checkTransaction(attempt(EPaymentMethod.STRIPE));
-    expect(settlement.settlePaidTransaction).toHaveBeenCalledWith(5, 90000, 'G1');
+    expect(settlement.settlePaidTransaction).toHaveBeenCalledWith(
+      5,
+      90000,
+      'G1',
+    );
   });
 
   describe('expireOverdueBookings', () => {
     const overdueBy = (ms: number) =>
-      bookingRepo.find.mockResolvedValue([{ id: 1, expiredAt: new Date(Date.now() - ms) }]);
+      bookingRepo.find.mockResolvedValue([
+        { id: 1, expiredAt: new Date(Date.now() - ms) },
+      ]);
 
     it('asks the gateway before closing the order', async () => {
       overdueBy(1000);
       transactionRepo.find.mockResolvedValue([attempt(EPaymentMethod.MOMO)]);
       momo.queryPayment.mockResolvedValue(paid);
       await service.expireOverdueBookings();
-      expect(settlement.settlePaidTransaction.mock.invocationCallOrder[0]).toBeLessThan(
-        settlement.expireBooking.mock.invocationCallOrder[0],
-      );
+      expect(
+        settlement.settlePaidTransaction.mock.invocationCallOrder[0],
+      ).toBeLessThan(settlement.expireBooking.mock.invocationCallOrder[0]);
     });
 
     it('waits two more minutes when the gateway does not answer, then closes', async () => {

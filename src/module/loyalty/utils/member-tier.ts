@@ -20,9 +20,7 @@ export const TIER_RULES: readonly ITierRule[] = [
 
 /** Hạng ứng với số tiền đã trả trong 12 tháng gần nhất. */
 export function resolveTier(spend: number): ITierRule {
-  return (
-    TIER_RULES.findLast((rule) => spend >= rule.minSpend) ?? TIER_RULES[0]
-  );
+  return TIER_RULES.findLast((rule) => spend >= rule.minSpend) ?? TIER_RULES[0];
 }
 
 /** Hạng kế tiếp, null khi đã ở hạng cao nhất. */

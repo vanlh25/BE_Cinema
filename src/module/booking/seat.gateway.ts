@@ -128,7 +128,7 @@ export class SeatGateway
       !joined.has(showtimeId) &&
       joined.size >= MAX_SHOWTIME_ROOMS_PER_CLIENT
     ) {
-      const oldestShowtimeId = joined.values().next().value;
+      const [oldestShowtimeId] = joined;
       if (oldestShowtimeId !== undefined) {
         await client.leave(this.getRoomName(oldestShowtimeId));
         joined.delete(oldestShowtimeId);

@@ -58,9 +58,7 @@ export class ShowtimeReminderService {
       .andWhere(
         'booking.createdAt <= showtime.publicStartTime - make_interval(mins => :minutes)',
       )
-      .andWhere(
-        'booking.remindedFor IS DISTINCT FROM showtime.publicStartTime',
-      )
+      .andWhere('booking.remindedFor IS DISTINCT FROM showtime.publicStartTime')
       .orderBy('showtime.publicStartTime', 'ASC')
       .take(REMIND_BATCH_SIZE)
       .getMany();

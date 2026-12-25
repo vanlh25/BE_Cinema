@@ -245,7 +245,9 @@ describe('AuthService', () => {
         'this-device',
       );
       expect(userRepoMock.increment).not.toHaveBeenCalled();
-      expect(redisServiceMock.revokeAllUserRefreshTokens).not.toHaveBeenCalled();
+      expect(
+        redisServiceMock.revokeAllUserRefreshTokens,
+      ).not.toHaveBeenCalled();
     });
 
     it('không thu hồi phiên của người khác khi cookie không thuộc tài khoản này', async () => {

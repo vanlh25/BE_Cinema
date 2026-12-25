@@ -125,7 +125,11 @@ export class NewsService {
   private async findFreeSlug(title: string): Promise<string> {
     const base = toSlug(title);
     let slug = base;
-    for (let suffix = 2; await this.newsRepository.existsBy({ slug }); suffix++) {
+    for (
+      let suffix = 2;
+      await this.newsRepository.existsBy({ slug });
+      suffix++
+    ) {
       slug = `${base}-${suffix}`;
     }
     return slug;

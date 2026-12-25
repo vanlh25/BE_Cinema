@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, CreateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  JoinColumn,
+  CreateDateColumn,
+  Index,
+} from 'typeorm';
 import { ENotificationType } from '../enums/notification.enum';
 import { User } from '../../users/entities/user.entity';
 
@@ -45,4 +53,3 @@ export class Notification {
   @JoinColumn({ name: 'userId' })
   user: User;
 }
-
