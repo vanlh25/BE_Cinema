@@ -6,7 +6,9 @@ import { randomBytes } from 'crypto';
 import {
   DataSource,
   EntityManager,
+  FindOptionsWhere,
   In,
+  IsNull,
   MoreThan,
   MoreThanOrEqual,
   Repository,
@@ -20,11 +22,12 @@ import {
   canOperateCinema,
   getStaffCinemaId,
 } from '../../core/security/roles/staff-scope';
+import { Room } from '../cinema/entities/room.entity';
 import { Seat } from '../cinema/entities/seat.entity';
 import {
-  ERoomType,
   ESeatStatus,
   ECinemaStatus,
+  ESeatType,
   ERoomStatus,
 } from '../cinema/enums/cinema.enum';
 import { ConcessionProduct } from '../concession/entities/concession-product.entity';
@@ -32,14 +35,26 @@ import { EAgeRating, EMovieStatus } from '../movie/enums/movie.enum';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { Refund } from '../payment/entities/refund.entity';
 import { ScheduleChange } from '../payment/entities/schedule-change.entity';
+import { PricingService } from '../pricing/pricing.service';
+import { EAudienceType } from '../pricing/enums/pricing.enum';
+import {
+  calculateSeatPrice,
+  canSellChildTicket,
+  findBasePrice,
+} from '../pricing/utils/seat-price';
+import { resolveSeatType } from '../cinema/utils/seat-layout';
 import { Promotion } from '../promotion/entities/promotion.entity';
-import { EDiscountType } from '../promotion/enums/promotion.enum';
+import {
+  assertPromotionFitsShowtime,
+  assertPromotionMinOrder,
+  calculatePromotionDiscount,
+} from '../promotion/utils/promotion-rules';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
 import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
-import { EDayType, ETicketStatus } from '../ticket/enums/ticket.enum';
+import { ETicketStatus } from '../ticket/enums/ticket.enum';
 import { User } from '../users/entities/user.entity';
 import { EUserRole } from '../users/enums/user.enum';
 import {
@@ -48,6 +63,7 @@ import {
   GetBookingsQueryDto,
   HoldSeatsDto,
   ReleaseSeatsDto,
+  SeatAudienceDto,
   MAX_SEATS_PER_BOOKING,
 } from './dto/booking.dto';
 import { UpdateBookingConcessionsDto } from './dto/update-concessions.dto';
@@ -61,6 +77,7 @@ import {
 } from './enums/booking.enum';
 import { SeatGateway } from './seat.gateway';
 import { GuestInfoDto } from './dto/guest-info.dto';
+import { findSingleSeatGaps } from './utils/seat-gap';
 import { getSeatLockOwner, isBookingOwner } from './utils/booking-owner';
 import {
   BookingActor,
@@ -107,7 +124,16 @@ export type BookingDetail = Booking & {
   scheduleChange: ScheduleChange | null;
 };
 
+// Giá đã tính của một ghế trong đơn
+export interface IPricedSeat {
+  seatId: number;
+  seatType: ESeatType;
+  audienceType: EAudienceType;
+  price: number;
+}
+
 export interface IBookingQuote {
+  tickets: IPricedSeat[];
   ticketTotal: number;
   concessionTotal: number;
   promotionDiscount: number;
@@ -120,7 +146,8 @@ interface IPreparedOrder {
   uniqueSeatIds: number[];
   showtime: Showtime;
   seats: Seat[];
-  ticketPrice: TicketPrice;
+  basePrice: TicketPrice;
+  pricedSeats: IPricedSeat[];
   ticketTotal: number;
   concessionItems: IComputedConcessionItem[];
   concessionTotal: number;
@@ -163,7 +190,6 @@ const SEAT_HOLD_LOCK_TTL_SECONDS = 10;
 const LOYALTY_EARN_RATE = 0.1;
 const LOYALTY_POINT_VALUE = 1;
 const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
-const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VIETNAM_OFFSET = '+07:00';
 
 @Injectable()
@@ -181,8 +207,6 @@ export class BookingService {
     private readonly seatRepository: Repository<Seat>,
     @InjectRepository(Ticket)
     private readonly ticketRepository: Repository<Ticket>,
-    @InjectRepository(TicketPrice)
-    private readonly ticketPriceRepository: Repository<TicketPrice>,
     @InjectRepository(Showtime)
     private readonly showtimeRepository: Repository<Showtime>,
     @InjectRepository(ConcessionProduct)
@@ -194,6 +218,7 @@ export class BookingService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
+    private readonly pricingService: PricingService,
     @Optional() private readonly seatGateway: SeatGateway,
     private readonly eventEmitter: EventEmitter2,
   ) {}
@@ -205,12 +230,14 @@ export class BookingService {
    *
    * @param owner Người giữ ghế: ID tài khoản hoặc phiên khách
    * @param dto Thông tin suất chiếu và danh sách ghế cần giữ
+   * @param isCounter Bán tại quầy: nhân viên được cảnh báo trên màn hình nhưng vẫn bán được ghế chừa lẻ
    * @returns Danh sách ghế đã giữ kèm mốc thời gian hết hạn
    * @throws CustomException (400/404/409) Khi suất chiếu không khả dụng, ghế sai phòng/bảo trì hoặc ghế đã bị giữ/bán
    */
   async holdSeats(
     owner: SeatOwner,
     dto: HoldSeatsDto,
+    isCounter = false,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
     // Khóa theo khách + suất chiếu để hai request song song không cùng vượt qua giới hạn ghế
     const lockKey = `seat-hold:${dto.showtimeId}:${owner}`;
@@ -229,8 +256,12 @@ export class BookingService {
     }
 
     try {
-      await this.assertSeatHoldLimit(owner, dto);
-      return await this.lockAndSaveSeats(owner, dto);
+      const ownSeatIds = await this.assertSeatHoldLimit(owner, dto);
+      return await this.lockAndSaveSeats(
+        owner,
+        dto,
+        isCounter ? null : ownSeatIds,
+      );
     } finally {
       await this.redisService.releaseLock(lockKey, lockToken);
     }
@@ -239,12 +270,13 @@ export class BookingService {
   /**
    * Giới hạn tổng số ghế một khách đang giữ ở một suất chiếu, cộng dồn qua nhiều request.
    *
+   * @returns Các ghế khách đang giữ mà chưa tạo đơn
    * @throws CustomException (409) Khi tổng ghế đang giữ vượt quá MAX_SEATS_PER_BOOKING
    */
   private async assertSeatHoldLimit(
     owner: SeatOwner,
     dto: HoldSeatsDto,
-  ): Promise<void> {
+  ): Promise<number[]> {
     const now = new Date();
     const activeHolds = await this.seatHoldRepository.find({
       where: [
@@ -278,11 +310,68 @@ export class BookingService {
         `Mỗi khách chỉ được giữ tối đa ${MAX_SEATS_PER_BOOKING} ghế cho một suất chiếu`,
       );
     }
+    return activeHolds
+      .filter((hold) => hold.status === ESeatHoldStatus.HOLDING)
+      .map((hold) => hold.seatId);
+  }
+
+  /**
+   * Chặn lựa chọn chừa lại một ghế trống lẻ, vì rạp khó bán ghế đó cho ai.
+   *
+   * @param selectedIds Toàn bộ ghế khách sẽ giữ hoặc đặt
+   * @throws CustomException (409) Khi có ghế bị bỏ lẻ mà vẫn còn cách chọn khác
+   */
+  private async assertNoSingleSeatGap(
+    owner: SeatOwner,
+    showtimeId: number,
+    room: Room,
+    selectedIds: number[],
+  ): Promise<void> {
+    const [seats, holds] = await Promise.all([
+      this.seatRepository.find({
+        where: { roomId: room.id, removedAt: IsNull() },
+      }),
+      this.seatHoldRepository.find({
+        where: [
+          { showtimeId, status: ESeatHoldStatus.CONFIRMED },
+          {
+            showtimeId,
+            status: ESeatHoldStatus.HOLDING,
+            expiredAt: MoreThan(new Date()),
+          },
+        ],
+        select: ['seatId', 'userId', 'guestSessionId', 'status'],
+      }),
+    ]);
+    // Ghế khách đang giữ mà bỏ ra khỏi lựa chọn sẽ trống lại, nên không tính là đã có người
+    const takenIds = new Set(
+      holds
+        .filter(
+          (hold) =>
+            hold.status === ESeatHoldStatus.CONFIRMED ||
+            (hold.userId ?? hold.guestSessionId) !== owner,
+        )
+        .map((hold) => hold.seatId),
+    );
+    const gaps = findSingleSeatGaps(
+      seats,
+      room.roomType,
+      takenIds,
+      new Set(selectedIds),
+    );
+    if (gaps.length > 0) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'SINGLE_SEAT_GAP',
+        `Vui lòng không để trống một ghế lẻ: ${gaps.join(', ')}`,
+      );
+    }
   }
 
   private async lockAndSaveSeats(
     owner: SeatOwner,
     dto: HoldSeatsDto,
+    ownSeatIds: number[] | null,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
 
@@ -324,6 +413,14 @@ export class BookingService {
         'SEAT_ALREADY_BOOKED',
         `Ghế ${soldSeatIds.join(', ')} đã được đặt trước đó`,
       );
+    }
+
+    // Khách tự đặt không được chừa một ghế lẻ; quầy vé không bị chặn
+    if (ownSeatIds) {
+      await this.assertNoSingleSeatGap(owner, showtime.id, showtime.room, [
+        ...ownSeatIds,
+        ...uniqueSeatIds,
+      ]);
     }
 
     // Bước 4: Khóa all-or-nothing toàn bộ ghế trên Redis bằng Lua script atomic
@@ -402,6 +499,7 @@ export class BookingService {
     dto: ReleaseSeatsDto,
   ): Promise<ApiResponse<null>> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
+    await this.assertReleaseKeepsRule(owner, dto.showtimeId, uniqueSeatIds);
 
     // Chỉ xóa bản ghi HOLDING của chính người giữ, tuyệt đối không động tới ghế đã CONFIRMED hoặc của người khác
     await this.seatHoldRepository.delete({
@@ -419,6 +517,33 @@ export class BookingService {
 
     await this.broadcastSeatUpdate(dto.showtimeId);
     return new ApiResponse(true, 'Đã giải phóng ghế đang giữ', null);
+  }
+
+  /** Bỏ bớt vài ghế trong nhóm đang giữ cũng không được để lại một ghế lẻ; bỏ hết thì luôn được. */
+  private async assertReleaseKeepsRule(
+    owner: SeatOwner,
+    showtimeId: number,
+    releasedIds: number[],
+  ): Promise<void> {
+    const hold = await this.getMyActiveHold(owner, showtimeId);
+    const remaining = (hold.data?.seatIds ?? []).filter(
+      (seatId) => !releasedIds.includes(seatId),
+    );
+    if (remaining.length === 0) {
+      return;
+    }
+    const showtime = await this.showtimeRepository.findOne({
+      where: { id: showtimeId },
+      relations: ['room'],
+    });
+    if (showtime?.room) {
+      await this.assertNoSingleSeatGap(
+        owner,
+        showtimeId,
+        showtime.room,
+        remaining,
+      );
+    }
   }
 
   // ─── CREATE BOOKING ───────────────────────────────────────────────────
@@ -449,13 +574,10 @@ export class BookingService {
       true,
     );
     return new ApiResponse(true, 'Tính tiền đơn thành công', {
+      tickets: order.pricedSeats,
       ticketTotal: order.ticketTotal,
       concessionTotal: order.concessionTotal,
-      // Mã giảm nhiều hơn giá trị đơn thì chỉ tính phần thật sự được giảm
-      promotionDiscount: Math.min(
-        totals.promotionDiscount,
-        order.ticketTotal + order.concessionTotal,
-      ),
+      promotionDiscount: totals.promotionDiscount,
       pointsUsed: totals.pointsUsed,
       pointsDiscount: totals.pointsDiscountAmount,
       totalAmount: totals.totalAmount,
@@ -467,6 +589,7 @@ export class BookingService {
     holderId: SeatOwner,
     userId: number | null,
     dto: CreateBookingDto,
+    isCounter = false,
   ): Promise<IPreparedOrder> {
     const uniqueSeatIds = [...new Set(dto.seatIds)];
 
@@ -493,13 +616,17 @@ export class BookingService {
       showtime.roomId,
     );
 
-    // Bước 3: Tính tiền vé từ DB theo múi giờ Việt Nam (1 truy vấn batch, không N+1)
-    const dayType = this.getVietnamDayType(showtime.publicStartTime);
-    const ticketPrice = await this.findTicketPrice(
-      showtime.room.roomType,
-      dayType,
+    if (!isCounter) {
+      await this.assertOrderKeepsRule(holderId, showtime, uniqueSeatIds);
+    }
+
+    // Bước 3: Tính giá từng ghế theo loại ghế, suất chiếu và loại vé
+    const { basePrice, pricedSeats } = await this.priceSeats(
+      showtime,
+      seats,
+      dto.audiences ?? [],
     );
-    const ticketTotal = ticketPrice.price * seats.length;
+    const ticketTotal = pricedSeats.reduce((sum, seat) => sum + seat.price, 0);
 
     // Bước 4: Nạp giá bắp nước và kiểm tra tài khoản sử dụng điểm
     const { concessionItems } = await this.prepareConcessionItems(
@@ -554,12 +681,114 @@ export class BookingService {
       uniqueSeatIds,
       showtime,
       seats,
-      ticketPrice,
+      basePrice,
+      pricedSeats,
       ticketTotal,
       concessionItems,
       concessionTotal,
       redeemProduct,
     };
+  }
+
+  /** Giữ một nhóm hợp lệ rồi chỉ đặt một phần cũng có thể để lại ghế lẻ, nên kiểm tra lại phần được đặt. */
+  private async assertOrderKeepsRule(
+    owner: SeatOwner,
+    showtime: Showtime,
+    seatIds: number[],
+  ): Promise<void> {
+    const heldCount = await this.seatHoldRepository.count({
+      where: {
+        showtimeId: showtime.id,
+        ...seatOwnerWhere(owner),
+        status: ESeatHoldStatus.HOLDING,
+        expiredAt: MoreThan(new Date()),
+      },
+    });
+    if (heldCount > seatIds.length) {
+      await this.assertNoSingleSeatGap(
+        owner,
+        showtime.id,
+        showtime.room,
+        seatIds,
+      );
+    }
+  }
+
+  /**
+   * Tính giá cho từng ghế của đơn.
+   *
+   * @param audiences Loại vé khách chọn; ghế không nêu là vé người lớn
+   * @throws CustomException (400) Khi chưa cài giá, chọn sai ghế hoặc loại vé không bán cho ghế hay phim này
+   */
+  private async priceSeats(
+    showtime: Showtime,
+    seats: Seat[],
+    audiences: SeatAudienceDto[],
+  ): Promise<{ basePrice: TicketPrice; pricedSeats: IPricedSeat[] }> {
+    const { room, movie } = showtime;
+    const target = {
+      roomType: room.roomType,
+      format: showtime.format,
+      startTime: new Date(showtime.publicStartTime),
+    };
+    const rules = await this.pricingService.loadRules();
+    const basePrice = findBasePrice(rules, target);
+    if (!basePrice) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'TICKET_PRICE_NOT_FOUND',
+        'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
+      );
+    }
+
+    const audienceBySeat = new Map(
+      audiences.map((item) => [item.seatId, item.audienceType]),
+    );
+    if (audiences.some((item) => !seats.some((s) => s.id === item.seatId))) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'AUDIENCE_SEAT_MISMATCH',
+        'Loại vé được chọn cho ghế không có trong đơn',
+      );
+    }
+
+    const pricedSeats = seats.map((seat): IPricedSeat => {
+      const seatType = resolveSeatType(seat, room.roomType);
+      const audienceType = audienceBySeat.get(seat.id) ?? EAudienceType.ADULT;
+      if (
+        seatType === ESeatType.COUPLE &&
+        audienceType !== EAudienceType.ADULT
+      ) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'COUPLE_SEAT_ADULT_ONLY',
+          'Ghế đôi chỉ bán theo giá người lớn',
+        );
+      }
+      if (
+        audienceType === EAudienceType.CHILD &&
+        !canSellChildTicket(movie.ageRating)
+      ) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'CHILD_TICKET_NOT_ALLOWED',
+          `Phim ${movie.ageRating} không dành cho trẻ em dưới 13 tuổi`,
+        );
+      }
+      return {
+        seatId: seat.id,
+        seatType,
+        audienceType,
+        price: calculateSeatPrice(
+          rules,
+          target,
+          basePrice,
+          seatType,
+          audienceType,
+        ),
+      };
+    });
+    return { basePrice, pricedSeats };
   }
 
   /**
@@ -584,7 +813,7 @@ export class BookingService {
       const promoResult = await this.applyPromotionInTransaction(
         manager,
         dto.promotionCode.trim(),
-        order.showtime.movieId,
+        order.showtime,
         subtotal,
         now,
         userId,
@@ -612,6 +841,8 @@ export class BookingService {
         manager,
         userId,
         subtotal,
+        // Điểm chỉ trả phần còn lại sau mã ưu đãi, để khách không mất điểm vô ích
+        subtotal - promotionDiscount,
         order.redeemProduct,
         dto.pointsToUse ?? 0,
         isPreview,
@@ -676,9 +907,13 @@ export class BookingService {
     }
 
     // Bước 1-4: Kiểm tra ghế đang giữ và tính tiền trước ưu đãi từ database
-    const order = await this.prepareOrder(holderId, userId, dto);
-    const { uniqueSeatIds, showtime, seats, ticketPrice, concessionItems } =
-      order;
+    const order = await this.prepareOrder(
+      holderId,
+      userId,
+      dto,
+      staffId !== undefined,
+    );
+    const { uniqueSeatIds, showtime, seats, concessionItems } = order;
 
     const buyer = guest
       ? await this.checkGuestInfo(dto.guest, showtime.movie)
@@ -751,26 +986,15 @@ export class BookingService {
       savedBookingId = savedBooking.id;
 
       // 5e. Chuyển toàn bộ SeatHold từ HOLDING sang CONFIRMED và kiểm tra đủ số lượng để chặn 2 request song song tạo đơn rỗng
-      const seatHoldUpdate = await queryRunner.manager.update(
-        SeatHold,
-        {
-          showtimeId: dto.showtimeId,
-          seatId: In(uniqueSeatIds),
-          ...seatOwnerWhere(holderId),
-          status: ESeatHoldStatus.HOLDING,
-          expiredAt: MoreThan(new Date()),
-        },
-        {
-          bookingId: savedBooking.id,
-          status: ESeatHoldStatus.CONFIRMED,
-          expiredAt,
-          // Chốt giá ngay lúc này, admin đổi bảng giá sau đó không ảnh hưởng đơn
-          price: ticketPrice.price,
-          ticketPriceId: ticketPrice.id,
-        },
+      const confirmedCount = await this.confirmSeatHolds(
+        queryRunner.manager,
+        { showtimeId: dto.showtimeId, ...seatOwnerWhere(holderId) },
+        order,
+        savedBooking.id,
+        expiredAt,
       );
 
-      if (seatHoldUpdate.affected !== uniqueSeatIds.length) {
+      if (confirmedCount !== uniqueSeatIds.length) {
         throw new CustomException(
           HttpStatus.CONFLICT,
           'SEAT_HOLD_EXPIRED',
@@ -846,6 +1070,48 @@ export class BookingService {
     }
 
     return new ApiResponse(true, 'Tạo đơn đặt vé thành công', fullBooking!);
+  }
+
+  /**
+   * Chốt ghế vào đơn kèm giá và loại vé, admin đổi bảng giá sau đó không ảnh hưởng đơn.
+   * Ghế cùng giá và cùng loại vé được cập nhật chung một lệnh.
+   *
+   * @returns Số ghế thật sự còn giữ được; ít hơn số ghế của đơn nghĩa là có ghế đã hết hạn
+   */
+  private async confirmSeatHolds(
+    manager: EntityManager,
+    holder: FindOptionsWhere<SeatHold>,
+    order: IPreparedOrder,
+    bookingId: number,
+    expiredAt: Date,
+  ): Promise<number> {
+    const groups = new Map<string, IPricedSeat[]>();
+    for (const seat of order.pricedSeats) {
+      const key = `${seat.audienceType}:${seat.price}`;
+      groups.set(key, [...(groups.get(key) ?? []), seat]);
+    }
+    let confirmedCount = 0;
+    for (const group of groups.values()) {
+      const result = await manager.update(
+        SeatHold,
+        {
+          ...holder,
+          seatId: In(group.map((seat) => seat.seatId)),
+          status: ESeatHoldStatus.HOLDING,
+          expiredAt: MoreThan(new Date()),
+        },
+        {
+          bookingId,
+          status: ESeatHoldStatus.CONFIRMED,
+          expiredAt,
+          price: group[0].price,
+          audienceType: group[0].audienceType,
+          ticketPriceId: order.basePrice.id,
+        },
+      );
+      confirmedCount += result.affected ?? 0;
+    }
+    return confirmedCount;
   }
 
   // ─── CANCEL BOOKING ───────────────────────────────────────────────────
@@ -1437,10 +1703,7 @@ export class BookingService {
       }
 
       // Tiền vé lấy từ giá đã chốt trên từng ghế, không suy ngược từ tổng tiền vì tổng có thể đã bị kẹp về 0
-      const ticketTotal = await this.sumLockedTicketPrices(
-        seatHolds,
-        showtime.publicStartTime,
-      );
+      const ticketTotal = await this.sumLockedTicketPrices(seatHolds, showtime);
 
       // Điều chỉnh tồn kho bắp nước theo delta giữa danh sách cũ và danh sách mới
       await this.applyConcessionStockDeltaInTransaction(
@@ -1452,13 +1715,12 @@ export class BookingService {
       // Tính lại giảm giá voucher trên tổng mới (bao gồm cả combo đổi điểm)
       let promotionDiscount = 0;
       if (promotion) {
-        promotionDiscount =
-          promotion.discountType === EDiscountType.PERCENTAGE
-            ? Math.floor(
-                ((ticketTotal + newConcessionTotal) * promotion.discountValue) /
-                  100,
-              )
-            : promotion.discountValue;
+        // Bớt bắp nước có thể làm đơn tụt dưới mức tối thiểu của mã
+        assertPromotionMinOrder(promotion, ticketTotal + newConcessionTotal);
+        promotionDiscount = calculatePromotionDiscount(
+          promotion,
+          ticketTotal + newConcessionTotal,
+        );
       }
 
       // Kiểm tra và cập nhật delta điểm tích lũy an toàn với lock pessimistic_write trên User
@@ -1494,9 +1756,11 @@ export class BookingService {
           lockedUser.loyaltyPoints + (booking.pointsUsed || 0);
 
         const subTotal = ticketTotal + newConcessionTotal;
+        const payable = subTotal - promotionDiscount;
         if (redeemProduct) {
           const redeemed = this.resolvePointsDiscount(
             subTotal,
+            payable,
             Math.ceil(redeemProduct.price / LOYALTY_POINT_VALUE),
           );
           if (availablePoints < redeemed.pointsUsed) {
@@ -1517,6 +1781,7 @@ export class BookingService {
           }
           ({ pointsUsed, pointsDiscountAmount } = this.resolvePointsDiscount(
             subTotal,
+            payable,
             dto.pointsToUse,
           ));
         }
@@ -1643,7 +1908,7 @@ export class BookingService {
     dto: HoldSeatsDto,
   ): Promise<ApiResponse<IHoldSeatsResponse>> {
     await this.assertStaffShowtime(staff, dto.showtimeId);
-    return this.holdSeats(staff.id, dto);
+    return this.holdSeats(staff.id, dto, true);
   }
 
   async staffCreateBooking(
@@ -1778,17 +2043,6 @@ export class BookingService {
     return seats;
   }
 
-  private getVietnamDayType(dateInput: Date | string): EDayType {
-    const weekday = new Intl.DateTimeFormat('en-US', {
-      timeZone: VIETNAM_TIMEZONE,
-      weekday: 'short',
-    }).format(new Date(dateInput));
-
-    return weekday === 'Sat' || weekday === 'Sun'
-      ? EDayType.WEEKEND
-      : EDayType.WEEKDAY;
-  }
-
   /**
    * Khóa dòng khách hàng rồi kiểm tra đơn online đang chờ, để hai yêu cầu song song không cùng tạo đơn.
    *
@@ -1902,40 +2156,30 @@ export class BookingService {
     }
   }
 
-  private async findTicketPrice(
-    roomType: ERoomType,
-    dayType: EDayType,
-  ): Promise<TicketPrice> {
-    const ticketPrice = await this.ticketPriceRepository.findOne({
-      where: { roomType, dayType },
-    });
-    if (!ticketPrice) {
-      throw new CustomException(
-        HttpStatus.BAD_REQUEST,
-        'TICKET_PRICE_NOT_FOUND',
-        'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
-      );
-    }
-    return ticketPrice;
-  }
-
-  /** Cộng giá đã chốt của từng ghế; đơn tạo trước khi có cột giá thì đọc lại bảng giá. */
+  /** Cộng giá đã chốt của từng ghế; đơn tạo trước khi có cột giá thì đọc giá gốc hiện tại. */
   private async sumLockedTicketPrices(
     seatHolds: SeatHold[],
-    startTime: Date,
+    showtime: Showtime,
   ): Promise<number> {
-    let total = 0;
-    for (const hold of seatHolds) {
-      total +=
-        hold.price ??
-        (
-          await this.findTicketPrice(
-            hold.seat.room.roomType,
-            this.getVietnamDayType(startTime),
-          )
-        ).price;
-    }
-    return total;
+    const unpriced = seatHolds.find((hold) => hold.price === null);
+    const basePrice = unpriced
+      ? findBasePrice(await this.pricingService.loadRules(), {
+          roomType: unpriced.seat.room.roomType,
+          format: showtime.format,
+          startTime: new Date(showtime.publicStartTime),
+        })
+      : null;
+    return seatHolds.reduce((sum, hold) => {
+      const price = hold.price ?? basePrice?.price;
+      if (price === undefined) {
+        throw new CustomException(
+          HttpStatus.BAD_REQUEST,
+          'TICKET_PRICE_NOT_FOUND',
+          'Chưa cấu hình giá vé cho loại phòng và ngày chiếu này',
+        );
+      }
+      return sum + price;
+    }, 0);
   }
 
   private async prepareConcessionItems(
@@ -2002,7 +2246,7 @@ export class BookingService {
   private async applyPromotionInTransaction(
     manager: EntityManager,
     code: string,
-    movieId: number,
+    showtime: Showtime,
     subtotal: number,
     now: Date,
     userId?: number | null,
@@ -2031,13 +2275,19 @@ export class BookingService {
       );
     }
 
-    if (promotion.movieId && promotion.movieId !== movieId) {
+    if (promotion.movieId && promotion.movieId !== showtime.movieId) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'PROMOTION_MOVIE_MISMATCH',
         'Mã khuyến mãi không áp dụng cho bộ phim này',
       );
     }
+
+    assertPromotionFitsShowtime(promotion, {
+      startTime: new Date(showtime.publicStartTime),
+      cinemaId: showtime.room.cinemaId,
+    });
+    assertPromotionMinOrder(promotion, subtotal);
 
     let hasUsageLeft =
       promotion.maxUsage === null || promotion.usedCount < promotion.maxUsage;
@@ -2082,12 +2332,10 @@ export class BookingService {
       }
     }
 
-    const discountAmount =
-      promotion.discountType === EDiscountType.PERCENTAGE
-        ? Math.floor((subtotal * promotion.discountValue) / 100)
-        : promotion.discountValue;
-
-    return { promotionId: promotion.id, discountAmount };
+    return {
+      promotionId: promotion.id,
+      discountAmount: calculatePromotionDiscount(promotion, subtotal),
+    };
   }
 
   private async deductConcessionStocksInTransaction(
@@ -2217,17 +2465,23 @@ export class BookingService {
   }
 
   /**
-   * Quy điểm thành tiền giảm, không vượt quá trần LOYALTY_MAX_DISCOUNT_RATE của đơn.
+   * Quy điểm thành tiền giảm, không vượt trần LOYALTY_MAX_DISCOUNT_RATE của đơn
+   * và không vượt số tiền còn phải trả.
    *
    * @param subtotal Tổng vé và bắp nước trước ưu đãi
+   * @param payable Số tiền còn lại sau mã ưu đãi
    * @param requestedPoints Số điểm khách muốn dùng
    * @returns Số điểm thực trừ và số tiền được giảm
    */
   private resolvePointsDiscount(
     subtotal: number,
+    payable: number,
     requestedPoints: number,
   ): { pointsUsed: number; pointsDiscountAmount: number } {
-    const maxDiscount = Math.floor(subtotal * LOYALTY_MAX_DISCOUNT_RATE);
+    const maxDiscount = Math.min(
+      Math.floor(subtotal * LOYALTY_MAX_DISCOUNT_RATE),
+      payable,
+    );
     const discount = Math.min(
       Math.floor(requestedPoints * LOYALTY_POINT_VALUE),
       maxDiscount,
@@ -2243,6 +2497,7 @@ export class BookingService {
     manager: EntityManager,
     userId: number,
     subtotal: number,
+    payable: number,
     redeemProduct: ConcessionProduct | null,
     requestedPoints: number,
     isPreview: boolean,
@@ -2267,6 +2522,7 @@ export class BookingService {
       // Đổi bắp nước cũng chịu trần giảm giá; phần vượt trần khách trả bằng tiền
       const redeemed = this.resolvePointsDiscount(
         subtotal,
+        payable,
         Math.ceil(redeemProduct.price / LOYALTY_POINT_VALUE),
       );
       if (lockedUser.loyaltyPoints < redeemed.pointsUsed) {
@@ -2287,6 +2543,7 @@ export class BookingService {
       }
       ({ pointsUsed, pointsDiscountAmount } = this.resolvePointsDiscount(
         subtotal,
+        payable,
         requestedPoints,
       ));
     }

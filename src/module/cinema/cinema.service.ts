@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
@@ -33,7 +33,13 @@ import {
   ERoomStatus,
   ERoomType,
   ESeatStatus,
+  ESeatType,
 } from './enums/cinema.enum';
+import {
+  buildTemplateSeats,
+  resolveSeatCell,
+  resolveSeatType,
+} from './utils/seat-layout';
 
 export type ClientRoomType = 'standard' | 'vip' | 'imax' | 'couple';
 export type ClientSeatStatus = 'available' | 'booked' | 'selected';
@@ -44,6 +50,9 @@ export interface IRoomSeatItem {
   column: number;
   status: Exclude<ClientSeatStatus, 'selected'>;
   isCouple: boolean;
+  seatType: ESeatType;
+  gridRow: number;
+  gridColumn: number;
 }
 
 export interface IRoomDetailResponse {
@@ -113,7 +122,7 @@ export class CinemaService {
   }
 
   /**
-   * Tạo lại toàn bộ sơ đồ ghế cố định của phòng trong PostgreSQL Transaction.
+   * Tạo lại toàn bộ ghế của phòng theo sơ đồ mẫu của loại phòng.
    */
   private async generateSeatsWithManager(
     manager: EntityManager,
@@ -121,21 +130,13 @@ export class CinemaService {
   ): Promise<Seat[]> {
     await manager.delete(Seat, { roomId: room.id });
 
-    const seats: Seat[] = [];
-    for (let r = 0; r < room.rows; r++) {
-      const rowLabel = String.fromCharCode(65 + r);
-      for (let c = 1; c <= room.columns; c++) {
-        seats.push(
-          manager.create(Seat, {
-            roomId: room.id,
-            row: rowLabel,
-            number: c,
-            label: `${rowLabel}${c}`,
-            status: ESeatStatus.EMPTY,
-          }),
-        );
-      }
-    }
+    const seats = buildTemplateSeats(room).map((seat) =>
+      manager.create(Seat, {
+        ...seat,
+        roomId: room.id,
+        status: ESeatStatus.EMPTY,
+      }),
+    );
 
     const savedSeats = await manager.save(Seat, seats);
     if (room.totalSeats !== savedSeats.length) {
@@ -452,13 +453,16 @@ export class CinemaService {
     }
 
     const seats: IRoomSeatItem[] = (room.seats ?? [])
+      .filter((seat) => !seat.removedAt)
       .sort((a, b) => a.row.localeCompare(b.row) || a.number - b.number)
       .map((seat) => ({
         seatId: seat.id,
         row: seat.row,
         column: seat.number,
         status: this.mapRoomSeatStatus(seat),
-        isCouple: room.isCouple,
+        isCouple: resolveSeatType(seat, room.roomType) === ESeatType.COUPLE,
+        seatType: resolveSeatType(seat, room.roomType),
+        ...resolveSeatCell(seat, room.roomType),
       }));
 
     return new ApiResponse(true, 'Lấy thông tin phòng chiếu thành công', {
@@ -595,10 +599,18 @@ export class CinemaService {
       );
     }
     const seats = await this.seatRepository.find({
-      where: { roomId },
+      where: { roomId, removedAt: IsNull() },
       order: { row: 'ASC', number: 'ASC' },
     });
-    return new ApiResponse(true, 'Lấy danh sách ghế thành công', seats);
+    return new ApiResponse(
+      true,
+      'Lấy danh sách ghế thành công',
+      seats.map((seat) =>
+        Object.assign(seat, resolveSeatCell(seat, room.roomType), {
+          seatType: resolveSeatType(seat, room.roomType),
+        }),
+      ),
+    );
   }
 
   /**
@@ -611,7 +623,7 @@ export class CinemaService {
     status: ESeatStatus,
   ): Promise<ApiResponse<Seat>> {
     const seat = await this.seatRepository.findOne({
-      where: { id: seatId, roomId },
+      where: { id: seatId, roomId, removedAt: IsNull() },
     });
 
     if (!seat) {

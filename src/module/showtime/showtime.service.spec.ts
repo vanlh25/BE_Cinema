@@ -29,7 +29,7 @@ describe('ShowtimeService.update', () => {
   const emitter = { emit } as unknown as EventEmitter2;
   const service = new ShowtimeService(
     ...([
-      repository, {}, {}, {}, {}, {}, dataSource, { del: jest.fn() }, emitter,
+      repository, {}, {}, {}, {}, dataSource, { del: jest.fn() }, emitter,
       new ShowtimeImpactService(dataSource, emitter),
     ] as unknown as ConstructorParameters<typeof ShowtimeService>),
   );
@@ -97,7 +97,7 @@ describe('ShowtimeService.update', () => {
         { ...repository, create: (data: unknown) => data },
         { findOne: () => Promise.resolve(movie) },
         { findOne: () => Promise.resolve(room) },
-        {}, {}, {},
+        {}, {},
         { transaction: (run: (m: unknown) => unknown) => run({ save, update }) },
         { del: jest.fn() }, emitter,
         new ShowtimeImpactService(dataSource, emitter),

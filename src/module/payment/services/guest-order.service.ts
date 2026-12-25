@@ -17,6 +17,7 @@ import {
   GuestScheduleChoiceDto,
   LookupGuestOrderDto,
 } from '../dto/guest-order.dto';
+import { EAudienceType } from '../../pricing/enums/pricing.enum';
 import { Refund } from '../entities/refund.entity';
 import { ScheduleChange } from '../entities/schedule-change.entity';
 import { ScheduleChangeService } from './schedule-change.service';
@@ -29,6 +30,7 @@ const LOOKUP_LOCK_SECONDS = 15 * 60;
 export interface IGuestTicket {
   id: number;
   seatLabel: string;
+  audienceType: EAudienceType;
   status: ETicketStatus;
   isCheckedIn: boolean;
   // Trống khi vé không còn dùng để vào rạp
@@ -216,6 +218,7 @@ export class GuestOrderService {
           id: ticket.id,
           seatLabel:
             ticket.seat.label || `${ticket.seat.row}${ticket.seat.number}`,
+          audienceType: ticket.audienceType,
           status: ticket.status,
           isCheckedIn: ticket.isCheckedIn,
           qrCode:

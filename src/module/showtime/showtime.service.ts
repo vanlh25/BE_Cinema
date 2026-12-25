@@ -19,15 +19,17 @@ import {
   ERoomStatus,
   ERoomType,
   ESeatStatus,
+  ESeatType,
 } from '../cinema/enums/cinema.enum';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieFormat, EMovieStatus } from '../movie/enums/movie.enum';
 import { recordScheduleChange } from '../payment/utils/record-schedule-change';
 import { RedisService } from '../redis/redis.service';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
 import { Ticket } from '../ticket/entities/ticket.entity';
-import { EDayType } from '../ticket/enums/ticket.enum';
+import { resolveSeatCell, resolveSeatType } from '../cinema/utils/seat-layout';
+import { ISeatTypePrice, PricingService } from '../pricing/pricing.service';
+import { canSellChildTicket } from '../pricing/utils/seat-price';
 import {
   BulkCreateShowtimeDto,
   CreateShowtimeDto,
@@ -61,6 +63,10 @@ export interface IShowtimeSeatView {
   status: 'available' | 'booked' | 'selected';
   isCouple: boolean;
   isMaintenance: boolean;
+  seatType: ESeatType;
+  // Ô trên lưới sơ đồ, ô trống là lối đi
+  gridRow: number;
+  gridColumn: number;
 }
 
 export interface IShowtimeDetailResponse {
@@ -98,7 +104,10 @@ export interface IShowtimeDetailResponse {
   rows: number;
   columns: number;
   seats: IShowtimeSeatView[];
+  // Giá người lớn của ghế rẻ nhất, null khi chưa cài giá
   pricePerSeat: number | null;
+  // Giá theo từng loại ghế và loại vé của suất này
+  seatPrices: ISeatTypePrice[];
 }
 
 interface IRoomOccupiedSlot {
@@ -126,8 +135,6 @@ export class ShowtimeService {
     private readonly movieRepository: Repository<Movie>,
     @InjectRepository(Room)
     private readonly roomRepository: Repository<Room>,
-    @InjectRepository(TicketPrice)
-    private readonly ticketPriceRepository: Repository<TicketPrice>,
     @InjectRepository(Booking)
     private readonly bookingRepository: Repository<Booking>,
     @InjectRepository(Ticket)
@@ -138,6 +145,7 @@ export class ShowtimeService {
     private readonly eventEmitter: EventEmitter2,
     private readonly impactService: ShowtimeImpactService,
     private readonly availabilityService: ShowtimeAvailabilityService,
+    private readonly pricingService: PricingService,
   ) {}
 
   private calculateTimeSlots(
@@ -616,6 +624,7 @@ export class ShowtimeService {
     }
 
     const seats: IShowtimeSeatView[] = (showtime.room.seats ?? [])
+      .filter((seat) => !seat.removedAt)
       .sort((a, b) => a.row.localeCompare(b.row) || a.number - b.number)
       .map((seat) => ({
         seatId: seat.id,
@@ -625,22 +634,32 @@ export class ShowtimeService {
           seat.status,
           holdStatusBySeatId.get(seat.id),
         ),
-        isCouple: showtime.room.roomType === ERoomType.COUPLE,
+        isCouple:
+          resolveSeatType(seat, showtime.room.roomType) === ESeatType.COUPLE,
+        seatType: resolveSeatType(seat, showtime.room.roomType),
+        ...resolveSeatCell(seat, showtime.room.roomType),
         // Tách ghế bảo trì khỏi ghế bán: sự kiện realtime không chứa trạng thái vật lý.
         isMaintenance: seat.status === ESeatStatus.MAINTENANCE,
       }));
 
     const roomType = this.toClientRoomType(showtime.room.roomType);
-    const dayType = this.getVietnamDayType(showtime.publicStartTime);
-
-    const ticketPriceObj = await this.ticketPriceRepository.findOne({
-      where: {
+    const seatPrices = this.pricingService.listSeatPrices(
+      await this.pricingService.loadRules(),
+      {
         roomType: showtime.room.roomType,
-        dayType,
+        format: showtime.format,
+        startTime: new Date(showtime.publicStartTime),
       },
-    });
+      seats.length > 0
+        ? seats.map((seat) => seat.seatType)
+        : [ESeatType.STANDARD],
+      canSellChildTicket(showtime.movie.ageRating),
+    );
     // Chưa cài giá thì trả null để giao diện báo rõ, không bịa một mức giá rồi lỗi lúc đặt
-    const pricePerSeat = ticketPriceObj?.price ?? null;
+    const pricePerSeat =
+      seatPrices.length > 0
+        ? Math.min(...seatPrices.map((price) => price.adult))
+        : null;
 
     return new ApiResponse(true, 'Lấy thông tin suất chiếu thành công', {
       id: showtime.id,
@@ -678,6 +697,7 @@ export class ShowtimeService {
       columns: showtime.room.columns,
       seats,
       pricePerSeat,
+      seatPrices,
     });
   }
 
@@ -1159,16 +1179,6 @@ export class ShowtimeService {
     if (holdStatus === ESeatHoldStatus.CONFIRMED) return 'booked';
     if (holdStatus === ESeatHoldStatus.HOLDING) return 'selected';
     return 'available';
-  }
-
-  private getVietnamDayType(dateInput: Date | string): EDayType {
-    const weekday = new Intl.DateTimeFormat('en-US', {
-      timeZone: VIETNAM_TIMEZONE,
-      weekday: 'short',
-    }).format(new Date(dateInput));
-    return weekday === 'Sat' || weekday === 'Sun'
-      ? EDayType.WEEKEND
-      : EDayType.WEEKDAY;
   }
 
   /**

@@ -6,7 +6,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import Redis, { ChainableCommander } from 'ioredis';
 import { ENV_VARS } from '../../constants/env.constants';
 
 export interface IHoldSeatsAtomicResult {
@@ -18,6 +18,11 @@ export interface IHoldSeatsAtomicResult {
 const ROTATED_REFRESH_GRACE_SECONDS = 30;
 const DEFAULT_SEAT_HOLD_TTL_SECONDS = 300;
 const SCAN_BATCH_COUNT = 100;
+const REDIS_CONNECT_TIMEOUT_MS = 5000;
+// Đã gửi lệnh mà quá thời gian này không nhận được gì thì coi như kết nối đã chết
+const REDIS_SOCKET_TIMEOUT_MS = 4000;
+// Phải dài hơn thời gian chờ của socket để lệnh còn kịp gửi lại sau khi nối lại
+const REDIS_COMMAND_TIMEOUT_MS = 8000;
 
 // Lua script giữ nhiều ghế all-or-nothing: thành công nếu mọi ghế đang trống hoặc đã thuộc cùng owner
 const HOLD_SEATS_ATOMIC_LUA = `
@@ -68,10 +73,12 @@ const EXTEND_SEATS_TTL_BY_OWNER_LUA = `
   return updated
 `;
 
-// Lua script đổi chủ khóa ghế, kiểm tra hết rồi mới đổi để không chuyển dở dang
+// Lua script đổi chủ khóa ghế, kiểm tra hết rồi mới đổi để không chuyển dở dang.
+// Ghế đã thuộc chủ mới vẫn hợp lệ vì lệnh có thể được gửi lại sau khi mất kết nối
 const TRANSFER_SEATS_LUA = `
   for i = 1, #KEYS do
-    if redis.call('GET', KEYS[i]) ~= ARGV[1] then
+    local current = redis.call('GET', KEYS[i])
+    if current ~= ARGV[1] and current ~= ARGV[2] then
       return 0
     end
   end
@@ -128,6 +135,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       db,
       lazyConnect: true,
       tls: isTlsEnabled ? {} : undefined,
+      // Mạng tới Redis cloud có lúc mất gói mà không báo đóng kết nối, thiếu các hạn này thì request chờ mãi
+      connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
+      socketTimeout: REDIS_SOCKET_TIMEOUT_MS,
+      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
     });
 
     this.client.on('connect', () => this.logger.log('Redis connected'));
@@ -139,6 +150,20 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (this.client) {
       await this.client.quit();
+    }
+  }
+
+  /**
+   * Chạy pipeline và ném lỗi khi có lệnh hỏng, vì exec() chỉ trả lỗi trong mảng kết quả.
+   *
+   * @param pipeline Nhóm lệnh đã xếp sẵn
+   * @throws Error Lỗi của lệnh hỏng đầu tiên
+   */
+  private async runPipeline(pipeline: ChainableCommander): Promise<void> {
+    const results = await pipeline.exec();
+    const failed = results?.find(([error]) => error);
+    if (failed?.[0]) {
+      throw failed[0];
     }
   }
 
@@ -460,7 +485,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     pipeline.set(tokenKey, '1', 'EX', ttlSeconds);
     pipeline.sadd(setKey, jti);
     pipeline.expire(setKey, ttlSeconds);
-    await pipeline.exec();
+    await this.runPipeline(pipeline);
   }
 
   /**
@@ -488,7 +513,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const pipeline = this.client.pipeline();
     pipeline.del(this.refreshTokenKey(userId, jti));
     pipeline.srem(this.userRefreshSetKey(userId), jti);
-    await pipeline.exec();
+    await this.runPipeline(pipeline);
   }
 
   /**
@@ -519,7 +544,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     );
     // Reset bộ đếm số lần nhập sai mỗi khi cấp mã OTP mới hợp lệ
     pipeline.del(this.otpAttemptsKey(purpose, normalizedEmail));
-    await pipeline.exec();
+    await this.runPipeline(pipeline);
   }
 
   async getOtp(
@@ -578,6 +603,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   // ─── Distributed Lock (Dùng cho Cron Jobs) ───────────────────────────
 
+  /**
+   * Khóa một tác vụ để chỉ một nơi được chạy trong cùng thời điểm.
+   *
+   * @param lockKey Tên khóa
+   * @param token Mã riêng của lần gọi, dùng để nhận ra và mở đúng khóa của mình
+   * @param ttlSeconds Thời gian khóa tự hết hạn (giây)
+   * @returns true khi lần gọi này đang giữ khóa
+   */
   async acquireLock(
     lockKey: string,
     token: string,
@@ -590,7 +623,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       ttlSeconds,
       'NX',
     );
-    return result === 'OK';
+    if (result === 'OK') {
+      return true;
+    }
+    // Lệnh SET có thể đã chạy nhưng mất phản hồi rồi được gửi lại, khi đó khóa vẫn là của lần gọi này
+    return (await this.client.get(`lock:${lockKey}`)) === token;
   }
 
   async releaseLock(lockKey: string, token: string): Promise<void> {

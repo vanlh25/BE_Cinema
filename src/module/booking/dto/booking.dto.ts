@@ -15,6 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../core/dto/pagination-query.dto';
+import { EAudienceType } from '../../pricing/enums/pricing.enum';
 import { EBookingStatus } from '../enums/booking.enum';
 import { GuestInfoDto } from './guest-info.dto';
 
@@ -105,6 +106,16 @@ export class ConcessionItemDto {
   quantity: number;
 }
 
+export class SeatAudienceDto {
+  @Type(() => Number)
+  @IsInt({ message: 'ID ghế phải là số nguyên' })
+  @Min(1, { message: 'ID ghế phải lớn hơn 0' })
+  seatId: number;
+
+  @IsEnum(EAudienceType, { message: 'Loại vé không hợp lệ' })
+  audienceType: EAudienceType;
+}
+
 export class CreateBookingDto {
   @Type(() => Number)
   @IsInt({ message: 'ID suất chiếu phải là số nguyên' })
@@ -121,6 +132,19 @@ export class CreateBookingDto {
   @IsInt({ each: true, message: 'Mỗi ID ghế phải là số nguyên' })
   @Min(1, { each: true, message: 'ID ghế phải lớn hơn 0' })
   seatIds: number[];
+
+  // Loại vé của từng ghế; ghế không có trong danh sách là vé người lớn
+  @IsOptional()
+  @IsArray({ message: 'Danh sách loại vé phải là mảng' })
+  @ArrayMaxSize(MAX_SEATS_PER_BOOKING, {
+    message: `Chỉ được đặt tối đa ${MAX_SEATS_PER_BOOKING} ghế mỗi đơn`,
+  })
+  @ArrayUnique((item: SeatAudienceDto) => item?.seatId, {
+    message: 'Mỗi ghế chỉ có một loại vé',
+  })
+  @ValidateNested({ each: true })
+  @Type(() => SeatAudienceDto)
+  audiences?: SeatAudienceDto[];
 
   @IsOptional()
   @IsArray({ message: 'Danh sách bắp nước phải là mảng' })

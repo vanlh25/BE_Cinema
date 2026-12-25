@@ -36,6 +36,7 @@ import {
   CreateTicketPriceDto,
   UpdateTicketPriceDto,
 } from './dto/ticket-price.dto';
+import { AUDIENCE_LABELS, EAudienceType } from '../pricing/enums/pricing.enum';
 import { TicketPrice } from './entities/ticket-price.entity';
 import { Ticket } from './entities/ticket.entity';
 import { EDayType, ETicketStatus } from './enums/ticket.enum';
@@ -399,6 +400,18 @@ export class TicketService {
             `Vé thuộc rạp "${showtime.room?.cinema?.name ?? 'khác'}", không thuộc rạp bạn phụ trách`,
           );
         }
+      }
+
+      // Giá đã giảm theo đối tượng nên phải xem giấy tờ trước, vé chưa bị đánh dấu là đã dùng
+      if (
+        lockedTicket.audienceType !== EAudienceType.ADULT &&
+        !dto?.isIdChecked
+      ) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'ID_CHECK_REQUIRED',
+          `Đây là vé ${AUDIENCE_LABELS[lockedTicket.audienceType].toLowerCase()}. Hãy kiểm tra giấy tờ của khách trước khi cho vào`,
+        );
       }
 
       // Bước 6: Đánh dấu vé đã soát (USED), ghi mốc thời gian và nhân viên soát vé
@@ -820,6 +833,7 @@ export class TicketService {
         seatId: hold.seatId,
         showtimeId: booking.showtimeId,
         ticketPriceId,
+        audienceType: hold.audienceType,
         price,
         qrCode: this.generateSecureQrCode(),
         status: ETicketStatus.ACTIVE,

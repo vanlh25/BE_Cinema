@@ -108,6 +108,7 @@ export class HomeService {
    */
   async getHomePageData(): Promise<ApiResponse<IHomePageData>> {
     // Bước 1: Đọc dữ liệu từ Redis cache; nếu Redis tạm gián đoạn vẫn fallback đọc PostgreSQL bình thường
+    let isCacheAvailable = true;
     try {
       const cachedRaw = await this.redisService.get(HOME_CACHE_KEY);
       if (cachedRaw) {
@@ -119,6 +120,7 @@ export class HomeService {
         );
       }
     } catch (error) {
+      isCacheAvailable = false;
       this.logger.warn(
         `Không thể đọc cache trang chủ từ Redis, chuyển sang đọc PostgreSQL: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -271,7 +273,10 @@ export class HomeService {
       isBestSeller: bestSeller !== null,
     };
 
-    // Bước 4: Ghi cache Redis TTL 60 giây (bỏ qua nếu Redis tạm lỗi để không ảnh hưởng response)
+    // Bước 4: Ghi cache Redis TTL 60 giây (vừa đọc lỗi thì bỏ qua để khách không phải chờ thêm một lượt)
+    if (!isCacheAvailable) {
+      return new ApiResponse(true, 'Lấy dữ liệu trang chủ thành công', data);
+    }
     try {
       await this.redisService.set(
         HOME_CACHE_KEY,

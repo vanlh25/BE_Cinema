@@ -12,6 +12,7 @@ import { Booking } from './booking.entity';
 import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Seat } from '../../cinema/entities/seat.entity';
 import { TicketPrice } from '../../ticket/entities/ticket-price.entity';
+import { EAudienceType } from '../../pricing/enums/pricing.enum';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('seat_holds')
@@ -63,6 +64,15 @@ export class SeatHold {
   @Index()
   @Column({ type: 'integer', nullable: true })
   ticketPriceId: number | null;
+
+  // Người lớn, học sinh hay trẻ em; chốt cùng lúc với giá
+  @Column({
+    type: 'enum',
+    enum: EAudienceType,
+    enumName: 'audience_type_enum',
+    default: EAudienceType.ADULT,
+  })
+  audienceType: EAudienceType;
 
   @ManyToOne(() => TicketPrice, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'ticketPriceId' })

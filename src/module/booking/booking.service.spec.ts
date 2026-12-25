@@ -11,7 +11,9 @@ import { Promotion } from '../promotion/entities/promotion.entity';
 import { RedisService } from '../redis/redis.service';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import { EShowtimeStatus } from '../showtime/enums/EShowTimeStatus.enum';
-import { TicketPrice } from '../ticket/entities/ticket-price.entity';
+import { EAudienceType } from '../pricing/enums/pricing.enum';
+import { PricingService } from '../pricing/pricing.service';
+import { EDayType } from '../ticket/enums/ticket.enum';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { User } from '../users/entities/user.entity';
 import { EUserRole, EUserStatus } from '../users/enums/user.enum';
@@ -32,6 +34,7 @@ describe('BookingService', () => {
     delete: jest.fn(),
     update: jest.fn(),
     exists: jest.fn(),
+    count: jest.fn().mockResolvedValue(0),
     create: jest.fn((x: unknown) => x),
     save: jest.fn((x: unknown) => Promise.resolve(x)),
   });
@@ -41,11 +44,31 @@ describe('BookingService', () => {
   let seatHoldRepo: ReturnType<typeof createRepoMock>;
   let seatRepo: ReturnType<typeof createRepoMock>;
   let ticketRepo: ReturnType<typeof createRepoMock>;
-  let ticketPriceRepo: ReturnType<typeof createRepoMock>;
   let showtimeRepo: ReturnType<typeof createRepoMock>;
   let concessionRepo: ReturnType<typeof createRepoMock>;
   let promotionRepo: ReturnType<typeof createRepoMock>;
   let userRepo: ReturnType<typeof createRepoMock>;
+  // Giá cố định, phụ thu bằng 0 trừ phần từng bài test cần
+  const loadRules = jest.fn();
+  const priceRules = (settings: object = {}) => ({
+    prices: [EDayType.WEEKDAY, EDayType.WEEKEND].map((dayType) => ({
+      id: 6,
+      roomType: ERoomType.STANDARD,
+      dayType,
+      price: 80000,
+    })),
+    settings: {
+      vipSeatSurcharge: 0,
+      coupleSeatSurcharge: 0,
+      format3dSurcharge: 0,
+      holidaySurcharge: 0,
+      studentDiscount: 0,
+      childDiscount: 0,
+      ...settings,
+    },
+    timeSlots: [],
+    holidays: new Set<string>(),
+  });
   let redisServiceMock: {
     holdSeatsAtomic: jest.Mock;
     getSeatHolders: jest.Mock;
@@ -106,7 +129,6 @@ describe('BookingService', () => {
     seatHoldRepo = createRepoMock();
     seatRepo = createRepoMock();
     ticketRepo = createRepoMock();
-    ticketPriceRepo = createRepoMock();
     showtimeRepo = createRepoMock();
     concessionRepo = createRepoMock();
     promotionRepo = createRepoMock();
@@ -123,6 +145,7 @@ describe('BookingService', () => {
       transferSeats: jest.fn(),
     };
 
+    loadRules.mockResolvedValue(priceRules());
     seatGatewayMock = { emitSeatUpdate: jest.fn() };
     eventEmitterMock = { emit: jest.fn() };
 
@@ -173,7 +196,7 @@ describe('BookingService', () => {
         { provide: getRepositoryToken(SeatHold), useValue: seatHoldRepo },
         { provide: getRepositoryToken(Seat), useValue: seatRepo },
         { provide: getRepositoryToken(Ticket), useValue: ticketRepo },
-        { provide: getRepositoryToken(TicketPrice), useValue: ticketPriceRepo },
+        { provide: PricingService, useValue: { loadRules } },
         { provide: getRepositoryToken(Showtime), useValue: showtimeRepo },
         {
           provide: getRepositoryToken(ConcessionProduct),
@@ -195,14 +218,33 @@ describe('BookingService', () => {
     it('limits combo redemption to 20% of the order', () => {
       const resolve = (
         service as unknown as {
-          resolvePointsDiscount: (subtotal: number, points: number) => unknown;
+          resolvePointsDiscount: (
+            subtotal: number,
+            payable: number,
+            points: number,
+          ) => unknown;
         }
       ).resolvePointsDiscount.bind(service);
 
-      expect(resolve(200000, 109000)).toEqual({
+      expect(resolve(200000, 200000, 109000)).toEqual({
         pointsUsed: 40000,
         pointsDiscountAmount: 40000,
       });
+    });
+
+    it('only takes the points needed for what the voucher left unpaid', () => {
+      const resolve = (
+        service as unknown as {
+          resolvePointsDiscount: (
+            subtotal: number,
+            payable: number,
+            points: number,
+          ) => { pointsUsed: number };
+        }
+      ).resolvePointsDiscount.bind(service);
+
+      expect(resolve(200000, 5000, 40000).pointsUsed).toBe(5000);
+      expect(resolve(200000, 0, 40000).pointsUsed).toBe(0);
     });
   });
 
@@ -298,6 +340,53 @@ describe('BookingService', () => {
     });
   });
 
+  describe('ghế lẻ khi giữ ghế', () => {
+    beforeEach(() => {
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        status: EShowtimeStatus.SCHEDULED,
+        publicStartTime: new Date(Date.now() + 60 * 60 * 1000),
+        room: {
+          id: 2,
+          cinemaId: 5,
+          roomType: ERoomType.STANDARD,
+          status: 'ACTIVE',
+        },
+      });
+      const row = [1, 2, 3, 4, 5].map((number) => ({
+        id: number,
+        roomId: 2,
+        row: 'A',
+        number,
+        status: ESeatStatus.EMPTY,
+      }));
+      // Lần đầu chỉ nạp ghế được chọn, lần sau nạp cả phòng để tìm ghế lẻ
+      seatRepo.find.mockResolvedValueOnce([row[1]]).mockResolvedValue(row);
+      seatHoldRepo.find.mockResolvedValue([]);
+      ticketRepo.find.mockResolvedValue([]);
+      redisServiceMock.holdSeatsAtomic.mockResolvedValue({ acquired: true });
+    });
+
+    it('chặn khách online chừa A1 đứng một mình', async () => {
+      await expect(
+        service.holdSeats(customerUser.id, { showtimeId: 1, seatIds: [2] }),
+      ).rejects.toMatchObject({
+        response: { error: { code: 'SINGLE_SEAT_GAP' } },
+      });
+      expect(redisServiceMock.holdSeatsAtomic).not.toHaveBeenCalled();
+    });
+
+    it('vẫn cho nhân viên bán tại quầy', async () => {
+      await expect(
+        service.staffHoldSeats(
+          { ...customerUser, role: EUserRole.STAFF, cinemaId: 5 },
+          { showtimeId: 1, seatIds: [2] },
+        ),
+      ).resolves.toMatchObject({ success: true });
+    });
+  });
+
   describe('quoteBooking', () => {
     const order = { showtimeId: 1, seatIds: [101] };
     const promotion = {
@@ -323,7 +412,8 @@ describe('BookingService', () => {
         movieId: 3,
         status: EShowtimeStatus.SCHEDULED,
         publicStartTime: new Date(Date.now() + 60 * 60 * 1000),
-        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
+        movie: { ageRating: 'P' },
+        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE', cinemaId: 5 },
       });
       seatRepo.find.mockResolvedValue([
         {
@@ -335,7 +425,80 @@ describe('BookingService', () => {
           room: { roomType: ERoomType.STANDARD },
         },
       ]);
-      ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
+    });
+
+    const withCode = (code: string) => ({ response: { error: { code } } });
+    const audience = (audienceType: EAudienceType, seatId = 101) => ({
+      ...order,
+      audiences: [{ seatId, audienceType }],
+    });
+
+    it('trừ mức giảm theo loại vé và trả giá từng ghế', async () => {
+      loadRules.mockResolvedValue(priceRules({ studentDiscount: 20000 }));
+      queryRunnerMock.manager.findOne.mockResolvedValue({
+        id: customerUser.id,
+      });
+      const { data } = await service.quoteBooking(
+        customerUser,
+        audience(EAudienceType.STUDENT),
+      );
+      expect(data).toMatchObject({
+        ticketTotal: 60000,
+        tickets: [{ seatId: 101, audienceType: 'STUDENT', price: 60000 }],
+      });
+    });
+
+    it('không bán vé trẻ em cho phim T13 trở lên', async () => {
+      showtimeRepo.findOne.mockResolvedValue({
+        id: 1,
+        roomId: 2,
+        status: EShowtimeStatus.SCHEDULED,
+        publicStartTime: new Date(Date.now() + 60 * 60 * 1000),
+        movie: { ageRating: 'T13' },
+        room: { roomType: ERoomType.STANDARD, status: 'ACTIVE' },
+      });
+      await expect(
+        service.quoteBooking(customerUser, audience(EAudienceType.CHILD)),
+      ).rejects.toMatchObject(withCode('CHILD_TICKET_NOT_ALLOWED'));
+    });
+
+    it('từ chối loại vé gắn với ghế ngoài đơn', async () => {
+      await expect(
+        service.quoteBooking(
+          customerUser,
+          audience(EAudienceType.STUDENT, 999),
+        ),
+      ).rejects.toMatchObject(withCode('AUDIENCE_SEAT_MISMATCH'));
+    });
+
+    it.each([
+      ['PROMOTION_MIN_ORDER', { minOrderAmount: 80001 }],
+      ['PROMOTION_CINEMA_MISMATCH', { cinemaIds: [6, 7] }],
+    ])('từ chối mã khi không đủ điều kiện %s', async (code, condition) => {
+      usePromotion({ ...promotion, ...condition });
+      await expect(
+        service.quoteBooking(customerUser, { ...order, promotionCode: 'GIAM' }),
+      ).rejects.toMatchObject(withCode(code));
+    });
+
+    it('chỉ dùng số điểm cần cho phần voucher chưa giảm hết', async () => {
+      queryRunnerMock.manager.findOne.mockImplementation((entity: unknown) =>
+        Promise.resolve(
+          entity === Promotion
+            ? { ...promotion, discountValue: 95 }
+            : { id: customerUser.id, loyaltyPoints: 10000 },
+        ),
+      );
+      const { data } = await service.quoteBooking(customerUser, {
+        ...order,
+        promotionCode: 'GIAM',
+        pointsToUse: 10000,
+      });
+      expect(data).toMatchObject({
+        promotionDiscount: 76000,
+        pointsUsed: 4000,
+        totalAmount: 0,
+      });
     });
 
     const usePromotion = (value: object) =>
@@ -427,7 +590,6 @@ describe('BookingService', () => {
           room: { roomType: ERoomType.STANDARD },
         },
       ]);
-      ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
     });
 
     const create = (extra: object) =>
@@ -562,7 +724,6 @@ describe('BookingService', () => {
           room: { roomType: ERoomType.STANDARD },
         },
       ]);
-      ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
       queryRunnerMock.manager.findOne.mockImplementation((entity: unknown) =>
         Promise.resolve(entity === User ? { id: customerUser.id } : null),
       );
@@ -605,7 +766,6 @@ describe('BookingService', () => {
             status: ESeatStatus.EMPTY,
           },
         ]);
-        ticketPriceRepo.findOne.mockResolvedValue({ id: 6, price: 80000 });
         queryRunnerMock.manager.findOne.mockResolvedValue({
           id: 10,
           bookingCode: 'BK-OLD',

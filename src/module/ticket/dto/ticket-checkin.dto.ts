@@ -15,6 +15,11 @@ export class CheckInTicketDto {
   @IsInt({ message: 'ID rạp chiếu phải là số nguyên' })
   @Min(1, { message: 'ID rạp chiếu không hợp lệ' })
   cinemaId?: number;
+
+  // Nhân viên đã xem thẻ hoặc giấy tờ của khách dùng vé học sinh, trẻ em
+  @IsOptional()
+  @IsBoolean({ message: 'Xác nhận giấy tờ không hợp lệ' })
+  isIdChecked?: boolean;
 }
 
 export class GetCheckInHistoryQueryDto extends PaginationQueryDto {
