@@ -3,7 +3,7 @@ import { EBookingStatus } from '../booking/enums/booking.enum';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { In, IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { PaginationQueryDto } from '../../core/dto/pagination-query.dto';
 import { CustomException } from '../../core/exceptions/custom.exception';
@@ -12,6 +12,7 @@ import { Movie } from '../movie/entities/movie.entity';
 import { RedisService } from '../redis/redis.service';
 import { Cinema } from '../cinema/entities/cinema.entity';
 import { Showtime } from '../showtime/entities/showtime.entity';
+import { vietnamToday } from '../showtime/utils/vietnam-day';
 import {
   CheckPromotionDto,
   CreatePromotionDto,
@@ -23,6 +24,7 @@ import { EDiscountType } from './enums/promotion.enum';
 import {
   assertPromotionFitsShowtime,
   assertPromotionMinOrder,
+  isPromotionOwnedBy,
 } from './utils/promotion-rules';
 
 type PromotionConditions = Pick<
@@ -60,6 +62,18 @@ export interface IPublicPromotionResponse extends PromotionConditions {
   remainingUsage: number | null;
 }
 
+export type IPersonalPromotionResponse = Pick<
+  Promotion,
+  | 'id'
+  | 'code'
+  | 'discountType'
+  | 'discountValue'
+  | 'maxDiscountAmount'
+  | 'startDate'
+  | 'endDate'
+> & { description: string | null };
+
+const MAX_PERSONAL_PROMOTIONS = 20;
 const VIETNAM_OFFSET = '+07:00';
 const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const MAX_PERCENTAGE_DISCOUNT = 100;
@@ -130,6 +144,8 @@ export class PromotionService {
         take: pageSize,
         order: { id: 'DESC' },
         relations: ['movie'],
+        // Mã sinh nhật do hệ thống tặng từng khách, không trộn vào danh sách quản lý
+        where: { ownerUserId: IsNull() },
       });
     const totalPages = Math.ceil(totalItems / pageSize);
 
@@ -158,6 +174,7 @@ export class PromotionService {
       .createQueryBuilder('promotion')
       .leftJoinAndSelect('promotion.movie', 'movie')
       .where('promotion.isActive = true')
+      .andWhere('promotion.ownerUserId IS NULL')
       .andWhere('promotion.startDate <= :todayVN', { todayVN })
       .andWhere('promotion.endDate >= :todayVN', { todayVN })
       .andWhere(
@@ -202,6 +219,37 @@ export class PromotionService {
       'Lấy danh sách ưu đãi đang áp dụng thành công',
       publicItems,
       { page, pageSize, totalItems, totalPages },
+    );
+  }
+
+  /** Mã tặng riêng còn dùng được của khách đang đăng nhập. */
+  async findMine(
+    userId: number,
+  ): Promise<ApiResponse<IPersonalPromotionResponse[]>> {
+    const promotions = await this.promotionRepository.find({
+      where: {
+        ownerUserId: userId,
+        isActive: true,
+        endDate: MoreThanOrEqual(new Date(`${vietnamToday()}T00:00:00Z`)),
+      },
+      order: { endDate: 'ASC' },
+      take: MAX_PERSONAL_PROMOTIONS,
+    });
+    return new ApiResponse(
+      true,
+      'Lấy ưu đãi của bạn thành công',
+      promotions
+        .filter((item) => !item.maxUsage || item.usedCount < item.maxUsage)
+        .map((item) => ({
+          id: item.id,
+          code: item.code,
+          description: item.description ?? null,
+          discountType: item.discountType,
+          discountValue: item.discountValue,
+          maxDiscountAmount: item.maxDiscountAmount,
+          startDate: item.startDate,
+          endDate: item.endDate,
+        })),
     );
   }
 
@@ -340,7 +388,8 @@ export class PromotionService {
       relations: ['movie'],
     });
 
-    if (!promotion) {
+    // SECURITY: mã riêng của khách khác được báo như mã không có thật
+    if (!promotion || !isPromotionOwnedBy(promotion, userId)) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
         'PROMOTION_NOT_FOUND',

@@ -19,6 +19,14 @@ export interface IPromotionShowtime {
   cinemaId: number;
 }
 
+/** Mã chung thì ai cũng dùng được, mã riêng chỉ đúng khách được tặng. */
+export function isPromotionOwnedBy(
+  promotion: Pick<Promotion, 'ownerUserId'>,
+  userId: number | null | undefined,
+): boolean {
+  return !promotion.ownerUserId || promotion.ownerUserId === userId;
+}
+
 /**
  * Kiểm tra mã có dùng được cho suất chiếu này không.
  *

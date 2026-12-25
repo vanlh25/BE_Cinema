@@ -12,6 +12,7 @@ import { CustomException } from '../../core/exceptions/custom.exception';
 import { MailService } from '../mails/mail.service';
 import { ENotificationType } from '../notification/enums/notification.enum';
 import { RedisService } from '../redis/redis.service';
+import { toDateOnly, vietnamToday } from '../showtime/utils/vietnam-day';
 import {
   CreateStaffDto,
   GetUsersQueryDto,
@@ -40,16 +41,6 @@ export interface ICreateStaffResponse {
   isInviteSent: boolean;
 }
 
-export interface ILoyaltyInfoResponse {
-  loyaltyPoints: number;
-  pointValue: number;
-  earnRate: number;
-  maxDiscountRate: number;
-}
-
-const LOYALTY_POINT_VALUE_VND = 1;
-const LOYALTY_EARN_RATE = 0.1;
-const LOYALTY_MAX_DISCOUNT_RATE = 0.2;
 const USER_SEARCH_LIMIT = 10;
 const BCRYPT_SALT_ROUNDS = 10;
 const UNUSABLE_PASSWORD_BYTES = 32;
@@ -320,18 +311,19 @@ export class UsersService {
     }
 
     if (dto.dateOfBirth !== undefined) {
-      if (dto.dateOfBirth) {
-        const parsedDate = new Date(dto.dateOfBirth);
-        if (parsedDate.getTime() > Date.now()) {
-          throw new CustomException(
-            HttpStatus.BAD_REQUEST,
-            'INVALID_DATE_OF_BIRTH',
-            'Ngày sinh không thể lớn hơn ngày hiện tại',
-          );
-        }
-        user.dateOfBirth = parsedDate;
-      } else {
-        user.dateOfBirth = null;
+      const nextDate = dto.dateOfBirth?.slice(0, 10) ?? null;
+      const currentDate = user.dateOfBirth && toDateOnly(user.dateOfBirth);
+      // Quà sinh nhật tính theo ngày này nên khách chỉ được khai một lần
+      if (currentDate && nextDate !== currentDate) {
+        throw new CustomException(
+          HttpStatus.CONFLICT,
+          'DATE_OF_BIRTH_LOCKED',
+          'Ngày sinh đã khai không tự đổi được. Vui lòng liên hệ rạp nếu cần sửa',
+        );
+      }
+      if (nextDate) {
+        this.assertPastDate(nextDate);
+        user.dateOfBirth = new Date(`${nextDate}T00:00:00Z`);
       }
     }
 
@@ -350,29 +342,6 @@ export class UsersService {
       'Cập nhật thông tin cá nhân thành công',
       this.toPublicUser(updated),
     );
-  }
-
-  /**
-   * Trả về thông tin điểm tích lũy và chính sách quy đổi điểm hiện hành.
-   */
-  async getLoyaltyInfo(
-    userId: number,
-  ): Promise<ApiResponse<ILoyaltyInfoResponse>> {
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-    if (!user) {
-      throw new CustomException(
-        HttpStatus.NOT_FOUND,
-        'USER_NOT_FOUND',
-        'Không tìm thấy người dùng',
-      );
-    }
-
-    return new ApiResponse(true, 'Lấy thông tin điểm tích lũy thành công', {
-      loyaltyPoints: user.loyaltyPoints,
-      pointValue: LOYALTY_POINT_VALUE_VND,
-      earnRate: LOYALTY_EARN_RATE,
-      maxDiscountRate: LOYALTY_MAX_DISCOUNT_RATE,
-    });
   }
 
   /**
@@ -403,6 +372,47 @@ export class UsersService {
       'Tìm kiếm thành công',
       users.map((u) => this.toPublicUser(u)),
     );
+  }
+
+  /**
+   * Quản lý sửa ngày sinh khi khách khai nhầm. Mã sinh nhật đã tặng trong năm vẫn tính,
+   * nên đổi ngày không giúp khách nhận thêm mã.
+   *
+   * @throws CustomException (404) Khi không tìm thấy tài khoản
+   */
+  async correctDateOfBirth(
+    targetUserId: number,
+    dateOfBirth: string,
+  ): Promise<ApiResponse<IUserPublicResponse>> {
+    const user = await this.userRepository.findOne({
+      where: { id: targetUserId },
+    });
+    if (!user) {
+      throw new CustomException(
+        HttpStatus.NOT_FOUND,
+        'USER_NOT_FOUND',
+        'Không tìm thấy người dùng',
+      );
+    }
+    const nextDate = dateOfBirth.slice(0, 10);
+    this.assertPastDate(nextDate);
+    user.dateOfBirth = new Date(`${nextDate}T00:00:00Z`);
+    const updated = await this.userRepository.save(user);
+    return new ApiResponse(
+      true,
+      'Đã sửa ngày sinh',
+      this.toPublicUser(updated),
+    );
+  }
+
+  private assertPastDate(date: string): void {
+    if (date > vietnamToday()) {
+      throw new CustomException(
+        HttpStatus.BAD_REQUEST,
+        'INVALID_DATE_OF_BIRTH',
+        'Ngày sinh không thể lớn hơn ngày hiện tại',
+      );
+    }
   }
 
   private escapeLikePattern(value: string): string {

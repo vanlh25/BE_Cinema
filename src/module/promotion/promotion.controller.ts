@@ -28,6 +28,7 @@ import {
 import { Promotion } from './entities/promotion.entity';
 import {
   ICheckedPromotionResponse,
+  IPersonalPromotionResponse,
   IPublicPromotionResponse,
   PromotionService,
 } from './promotion.service';
@@ -62,6 +63,15 @@ export class PromotionController {
     @Query() query: PaginationQueryDto,
   ): Promise<ApiResponse<IPublicPromotionResponse[]>> {
     return this.promotionService.findPublicActive(query);
+  }
+
+  @Get('mine')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async findMine(
+    @Req() req: IAuthenticatedRequest,
+  ): Promise<ApiResponse<IPersonalPromotionResponse[]>> {
+    return this.promotionService.findMine(req.user.id);
   }
 
   @Post('check-promotion')

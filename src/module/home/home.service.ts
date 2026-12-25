@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
   Between,
   In,
+  IsNull,
   LessThanOrEqual,
   MoreThanOrEqual,
   Not,
@@ -187,6 +188,7 @@ export class HomeService {
       this.promotionRepository.find({
         where: {
           isActive: true,
+          ownerUserId: IsNull(),
           startDate: LessThanOrEqual(todayDateOnly),
           endDate: MoreThanOrEqual(todayDateOnly),
         },

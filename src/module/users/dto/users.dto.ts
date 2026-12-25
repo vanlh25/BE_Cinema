@@ -85,6 +85,11 @@ export class UpdateStaffCinemaDto {
   cinemaId: number | null;
 }
 
+export class CorrectDateOfBirthDto {
+  @IsDateString({}, { message: 'Ngày sinh không đúng định dạng ngày' })
+  dateOfBirth: string;
+}
+
 export class UpdateProfileDto {
   @IsString({ message: 'Họ tên phải là chuỗi ký tự' })
   @IsNotEmpty({ message: 'Vui lòng nhập họ và tên' })
