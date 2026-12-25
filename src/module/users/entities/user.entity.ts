@@ -29,6 +29,10 @@ export class User {
   @Column({ select: false })
   password: string;
 
+  // Mã tài khoản Google đã liên kết, trống khi khách chỉ dùng mật khẩu
+  @Column({ type: 'varchar', length: 64, nullable: true, unique: true, select: false })
+  googleId: string | null;
+
   @Index()
   @Column({ type: 'enum', enum: EUserRole })
   role: EUserRole;
