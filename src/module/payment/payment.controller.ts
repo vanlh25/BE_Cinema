@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { limitByClient } from '../../core/security/throttler/client-limit';
 import type { Request, Response } from 'express';
 import { ENV_VARS } from '../../constants/env.constants';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
@@ -55,7 +56,7 @@ export class PaymentController {
 
   @Post('checkout')
   @UseGuards(BookingActorGuard)
-  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Throttle({ default: { limit: limitByClient(15, 60), ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async createPaymentUrl(
     @CurrentActor() actor: BookingActor,

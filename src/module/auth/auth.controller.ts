@@ -3,6 +3,7 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Ip,
   Post,
   Req,
   Res,
@@ -15,6 +16,7 @@ import { CustomException } from '../../core/exceptions/custom.exception';
 import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import type { IAuthenticatedRequest } from '../../core/security/jwt/jwt-payload.interface';
+import { limitByClient } from '../../core/security/throttler/client-limit';
 import { AuthService, IAuthResponse } from './auth.service';
 import { GoogleIdentityService } from './google-identity.service';
 import { GoogleLoginDto, LoginDto } from './dto/login.dto';
@@ -26,6 +28,16 @@ const REFRESH_TOKEN_COOKIE_NAME = 'refreshToken';
 const LEGACY_ACCESS_COOKIE_NAME = 'accessToken';
 const REFRESH_COOKIE_PATH = '/auth';
 
+// Các API này gọi khi chưa đăng nhập nên đếm theo IP, đủ rộng cho cả rạp chung một mạng.
+// Dò mật khẩu và dò OTP bị chặn riêng theo từng email trong AuthService.
+const SIGN_IN_LIMIT = { default: { limit: 60, ttl: 60000 } };
+const OTP_LIMIT = { default: { limit: 20, ttl: 60000 } };
+// Mỗi lần mở trang web là một lần làm mới phiên
+const REFRESH_LIMIT = {
+  default: { limit: limitByClient(60, 200), ttl: 60000 },
+};
+const CHANGE_PASSWORD_LIMIT = { default: { limit: 10, ttl: 60000 } };
+
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -35,13 +47,14 @@ export class AuthController {
   ) {}
 
   @Post('login')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle(SIGN_IN_LIMIT)
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() loginDto: LoginDto,
+    @Ip() ip: string,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ApiResponse<IAuthResponse>> {
-    const session = await this.authService.login(loginDto);
+    const session = await this.authService.login(loginDto, ip);
     this.setRefreshTokenCookie(
       res,
       session.refreshToken,
@@ -51,7 +64,7 @@ export class AuthController {
   }
 
   @Post('google')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle(SIGN_IN_LIMIT)
   @HttpCode(HttpStatus.OK)
   async loginWithGoogle(
     @Body() dto: GoogleLoginDto,
@@ -68,14 +81,14 @@ export class AuthController {
   }
 
   @Post('send-otp')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Throttle(OTP_LIMIT)
   @HttpCode(HttpStatus.OK)
   async sendOtp(@Body() dto: SendOtpDto): Promise<ApiResponse<null>> {
     return this.authService.sendOtp(dto);
   }
 
   @Post('register')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Throttle(OTP_LIMIT)
   async register(
     @Body() registerDto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
@@ -90,7 +103,7 @@ export class AuthController {
   }
 
   @Post('refresh')
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(REFRESH_LIMIT)
   @HttpCode(HttpStatus.OK)
   async refresh(
     @Req() req: Request,
@@ -117,7 +130,7 @@ export class AuthController {
   }
 
   @Post('forgot-password')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Throttle(OTP_LIMIT)
   @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() dto: ResetPasswordDto,
@@ -127,6 +140,7 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
+  @Throttle(CHANGE_PASSWORD_LIMIT)
   @HttpCode(HttpStatus.OK)
   async changePassword(
     @Req() req: IAuthenticatedRequest,
