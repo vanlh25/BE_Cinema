@@ -20,6 +20,7 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import { JwtAuthGuard } from '../../core/security/jwt/jwt-auth.guard';
 import { Roles } from '../../core/security/roles/roles.decorator';
 import { RolesGuard } from '../../core/security/roles/roles.guard';
+import { IMovieRating } from '../review/utils/movie-rating';
 import { EUserRole } from '../users/enums/user.enum';
 import {
   CreateMovieRequestDto,
@@ -78,7 +79,7 @@ export class MovieController {
   @HttpCode(HttpStatus.OK)
   async getMovie(
     @Param('id', ParseIntPipe) id: number,
-  ): Promise<ApiResponse<Movie>> {
+  ): Promise<ApiResponse<Movie & IMovieRating>> {
     return this.movieService.getMovie(id);
   }
 

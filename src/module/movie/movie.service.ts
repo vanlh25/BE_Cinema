@@ -7,6 +7,11 @@ import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Promotion } from '../promotion/entities/promotion.entity';
 import { RedisService } from '../redis/redis.service';
+import {
+  IMovieRating,
+  loadMovieRatings,
+  NO_RATING,
+} from '../review/utils/movie-rating';
 import { Showtime } from '../showtime/entities/showtime.entity';
 import {
   IAffectedShowtime,
@@ -22,7 +27,7 @@ import { Movie } from './entities/movie.entity';
 import { EAgeRating, EMovieStatus } from './enums/movie.enum';
 import { MIN_AGE_BY_RATING, MOVIE_GENRES } from './movie.constants';
 
-export interface IMovieListItemResponse {
+export interface IMovieListItemResponse extends IMovieRating {
   id: number;
   name: string;
   imageUrl: string;
@@ -213,7 +218,7 @@ export class MovieService {
     return new ApiResponse(true, 'Xóa phim thành công', null);
   }
 
-  async getMovie(id: number): Promise<ApiResponse<Movie>> {
+  async getMovie(id: number): Promise<ApiResponse<Movie & IMovieRating>> {
     const movie = await this.movieRepository.findOne({ where: { id } });
     if (!movie) {
       throw new CustomException(
@@ -222,7 +227,11 @@ export class MovieService {
         'Không tìm thấy phim',
       );
     }
-    return new ApiResponse(true, 'Lấy thông tin phim thành công', movie);
+    const ratings = await loadMovieRatings(this.movieRepository.manager, [id]);
+    return new ApiResponse(true, 'Lấy thông tin phim thành công', {
+      ...movie,
+      ...(ratings.get(id) ?? NO_RATING),
+    });
   }
 
   /** Các thể loại đang có phim để khách chọn lọc, không hiện thể loại rỗng. */
@@ -306,6 +315,10 @@ export class MovieService {
     const [movies, totalItems] = await qb.getManyAndCount();
     const totalPages = Math.ceil(totalItems / pageSize);
 
+    const ratings = await loadMovieRatings(
+      this.movieRepository.manager,
+      movies.map((movie) => movie.id),
+    );
     const formattedMovies: IMovieListItemResponse[] = movies.map((movie) => ({
       id: movie.id,
       name: movie.title,
@@ -324,6 +337,7 @@ export class MovieService {
       description: movie.description,
       trailerUrl: movie.trailerUrl,
       status: movie.status,
+      ...(ratings.get(movie.id) ?? NO_RATING),
     }));
 
     return new ApiResponse(
