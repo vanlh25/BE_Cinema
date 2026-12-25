@@ -5,8 +5,8 @@ import { Booking } from '../../booking/entities/booking.entity';
 import { SeatHold } from '../../booking/entities/seat-hold.entity';
 import { EBookingStatus } from '../../booking/enums/booking.enum';
 import { SeatGateway } from '../../booking/seat.gateway';
-import { MailService } from '../../mails/mail.service';
 import { RedisService } from '../../redis/redis.service';
+import { ShiftService } from '../../shift/shift.service';
 import { TicketService } from '../../ticket/ticket.service';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
@@ -21,6 +21,7 @@ import {
   ESettlement,
   PaymentSettlementService,
 } from './payment-settlement.service';
+import { TicketEmailService } from './ticket-email.service';
 
 describe('PaymentSettlementService', () => {
   let service: PaymentSettlementService;
@@ -31,6 +32,9 @@ describe('PaymentSettlementService', () => {
   const generateTickets = jest.fn();
   const emit = jest.fn();
   const save = jest.fn();
+  const exists = jest.fn();
+  const sendAfterPaid = jest.fn();
+  const lockOpenShift = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -72,7 +76,7 @@ describe('PaymentSettlementService', () => {
         ),
       ),
       find: jest.fn().mockResolvedValue([]),
-      save, create: jest.fn((_e: unknown, data: unknown) => data),
+      save, exists, findOneOrFail: jest.fn().mockResolvedValue({ room: { cinemaId: 5 } }), create: jest.fn((_e: unknown, data: unknown) => data),
       createQueryBuilder: () => queryBuilder,
     };
 
@@ -86,7 +90,8 @@ describe('PaymentSettlementService', () => {
         { provide: RedisService, useValue: { releaseSeatsByOwner: jest.fn(), getHeldSeatIds: jest.fn().mockResolvedValue([]) } },
         { provide: SeatGateway, useValue: { emitSeatUpdate: jest.fn() } },
         { provide: EventEmitter2, useValue: { emit } },
-        { provide: MailService, useValue: { sendBookingConfirmationEmail: jest.fn() } },
+        { provide: TicketEmailService, useValue: { sendAfterPaid } },
+        { provide: ShiftService, useValue: { lockOpenShift } },
       ],
     }).compile();
     service = module.get(PaymentSettlementService);
@@ -175,5 +180,38 @@ describe('PaymentSettlementService', () => {
       service.confirmDirectPayment(1, EPaymentMethod.CASH, 'CASH-1', EPaymentChannel.COUNTER, 90000),
     ).rejects.toMatchObject({ response: { error: { code: 'BOOKING_CHANGED' } } });
     expect(booking.status).toBe(EBookingStatus.PENDING);
+  });
+
+  describe('money collected at the counter', () => {
+    const collect = (referenceCode: string | null = null) =>
+      service.confirmDirectPayment(1, EPaymentMethod.CARD, 'CARD-1', EPaymentChannel.COUNTER, 90000, {
+        staffId: 7, referenceCode,
+      });
+
+    beforeEach(() => {
+      exists.mockResolvedValue(false);
+      lockOpenShift.mockResolvedValue(12);
+    });
+
+    it('writes the shift and the reference code on the payment', async () => {
+      await collect('REF123');
+      expect(lockOpenShift).toHaveBeenCalledWith(expect.anything(), 7, 5);
+      expect(summary).toMatchObject({ shiftId: 12, referenceCode: 'REF123', method: 'CARD', status: EPaymentStatus.SUCCESS });
+      expect(booking.status).toBe(EBookingStatus.PAID);
+    });
+
+    it('takes no money without an open shift', async () => {
+      lockOpenShift.mockRejectedValue(new Error('SHIFT_REQUIRED'));
+      await expect(collect()).rejects.toThrow('SHIFT_REQUIRED');
+      expect(booking.status).toBe(EBookingStatus.PENDING);
+    });
+
+    it('refuses a reference code that already paid for another order', async () => {
+      exists.mockResolvedValue(true);
+      await expect(collect('REF123')).rejects.toMatchObject({
+        response: { error: { code: 'REFERENCE_CODE_USED' } },
+      });
+      expect(booking.status).toBe(EBookingStatus.PENDING);
+    });
   });
 });

@@ -5,8 +5,6 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CustomException } from '../../../core/exceptions/custom.exception';
 import {
   canEarnPoints,
-  getBookingContact,
-  getBookingPath,
   getSeatLockOwner,
 } from '../../booking/utils/booking-owner';
 import { Booking } from '../../booking/entities/booking.entity';
@@ -15,14 +13,11 @@ import {
   EBookingStatus,
   ESeatHoldStatus,
 } from '../../booking/enums/booking.enum';
-import {
-  AUDIENCE_LABELS,
-  EAudienceType,
-} from '../../pricing/enums/pricing.enum';
 import { SeatGateway } from '../../booking/seat.gateway';
-import { MailService } from '../../mails/mail.service';
 import { ENotificationType } from '../../notification/enums/notification.enum';
 import { RedisService } from '../../redis/redis.service';
+import { ShiftService } from '../../shift/shift.service';
+import { Showtime } from '../../showtime/entities/showtime.entity';
 import { Ticket } from '../../ticket/entities/ticket.entity';
 import { TicketService } from '../../ticket/ticket.service';
 import { User } from '../../users/entities/user.entity';
@@ -37,6 +32,7 @@ import {
 } from '../enums/payment.enum';
 import { openRefund } from '../utils/open-refund';
 import { restoreBookingResources } from '../utils/restore-booking-resources';
+import { TicketEmailService } from './ticket-email.service';
 
 // Kết quả ghi nhận một khoản tiền cổng báo đã thu
 export enum ESettlement {
@@ -50,6 +46,14 @@ interface IPaidOrder {
   tickets: Ticket[];
   pointsEarned: number;
 }
+
+// Người thu tiền tại quầy và mã giao dịch trên biên lai
+export interface ICounterCollection {
+  staffId: number;
+  referenceCode: string | null;
+}
+
+type CounterReceipt = Pick<Payment, 'shiftId' | 'referenceCode'>;
 
 const REFUND_MESSAGES: Record<ERefundReason, (code: string) => string> = {
   [ERefundReason.DUPLICATE_PAYMENT]: (code) =>
@@ -83,7 +87,8 @@ export class PaymentSettlementService {
     private readonly redisService: RedisService,
     private readonly seatGateway: SeatGateway,
     private readonly eventEmitter: EventEmitter2,
-    private readonly mailService: MailService,
+    private readonly ticketEmailService: TicketEmailService,
+    private readonly shiftService: ShiftService,
   ) {}
 
   /**
@@ -201,14 +206,15 @@ export class PaymentSettlementService {
   }
 
   /**
-   * Chốt đơn không qua cổng: đơn 0 đồng hoặc thu tiền mặt tại quầy.
+   * Chốt đơn không qua cổng: đơn 0 đồng hoặc thu tiền tại quầy.
    *
    * @param bookingId Đơn đang chờ thanh toán
    * @param method Phương thức ghi vào hóa đơn
    * @param transactionCode Mã nội bộ của lần thu tiền
    * @param channel Kênh bán
    * @param expectedAmount Số tiền nhân viên hoặc khách đã thấy khi xác nhận
-   * @throws CustomException (409) Khi đơn đã đổi trạng thái hoặc đổi số tiền trong lúc xác nhận
+   * @param collection Có khi thu tại quầy: khoản thu được ghi vào ca đang mở của nhân viên
+   * @throws CustomException (409) Khi đơn đã đổi, chưa mở ca hoặc mã giao dịch đã dùng cho đơn khác
    */
   async confirmDirectPayment(
     bookingId: number,
@@ -216,6 +222,7 @@ export class PaymentSettlementService {
     transactionCode: string,
     channel: EPaymentChannel,
     expectedAmount: number,
+    collection?: ICounterCollection,
   ): Promise<void> {
     const paidOrder = await this.dataSource.transaction(async (manager) => {
       const booking = await this.lockBooking(manager, bookingId);
@@ -239,6 +246,8 @@ export class PaymentSettlementService {
         method,
         transactionCode,
         channel,
+        collection &&
+          (await this.openCounterReceipt(manager, booking, method, collection)),
       );
     });
     if (paidOrder) {
@@ -343,6 +352,35 @@ export class PaymentSettlementService {
 
   // ─── PRIVATE HELPERS ──────────────────────────────────────────────────
 
+  /** Tìm ca nhận khoản thu và chặn dùng lại một mã giao dịch cho hai đơn. */
+  private async openCounterReceipt(
+    manager: EntityManager,
+    booking: Booking,
+    method: EPaymentMethod,
+    { staffId, referenceCode }: ICounterCollection,
+  ): Promise<CounterReceipt> {
+    const showtime = await manager.findOneOrFail(Showtime, {
+      where: { id: booking.showtimeId },
+      relations: ['room'],
+    });
+    const shiftId = await this.shiftService.lockOpenShift(
+      manager,
+      staffId,
+      showtime.room.cinemaId,
+    );
+    if (
+      referenceCode &&
+      (await manager.exists(Payment, { where: { method, referenceCode } }))
+    ) {
+      throw new CustomException(
+        HttpStatus.CONFLICT,
+        'REFERENCE_CODE_USED',
+        'Mã giao dịch này đã được dùng cho một đơn khác, vui lòng kiểm tra lại',
+      );
+    }
+    return { shiftId, referenceCode };
+  }
+
   private lockBooking(
     manager: EntityManager,
     bookingId: number,
@@ -421,6 +459,7 @@ export class PaymentSettlementService {
     method: EPaymentMethod,
     transactionCode: string,
     channel: EPaymentChannel,
+    counterReceipt?: CounterReceipt,
   ): Promise<IPaidOrder> {
     // Bước 1: Cập nhật trạng thái đơn và phần thanh toán tổng hợp
     await manager.update(
@@ -435,6 +474,7 @@ export class PaymentSettlementService {
       amount: booking.totalAmount,
       transactionCode: `TXN-${transactionCode}-${Date.now().toString(36).toUpperCase()}`,
       paymentDate: new Date(),
+      ...counterReceipt,
     };
     const summary = await manager.findOne(Payment, {
       where: { bookingId: booking.id },
@@ -488,60 +528,7 @@ export class PaymentSettlementService {
       ENotificationType.TICKET_CONFIRM,
     );
     // Không chờ gửi email vì khách đang đứng ở trang quay về từ cổng
-    void this.sendTicketEmail(booking.id, tickets);
-  }
-
-  private async sendTicketEmail(
-    bookingId: number,
-    tickets: Ticket[],
-  ): Promise<void> {
-    try {
-      const booking = await this.bookingRepository.findOne({
-        where: { id: bookingId },
-        relations: [
-          'showtime',
-          'showtime.movie',
-          'showtime.room',
-          'showtime.room.cinema',
-          'user',
-        ],
-      });
-      const contact = booking && getBookingContact(booking);
-      if (!booking || !contact || tickets.length === 0) {
-        return;
-      }
-      const emailTickets = tickets
-        .filter((t): t is Ticket & { qrCode: string } => Boolean(t.qrCode))
-        .map((t) => ({
-          qrCode: t.qrCode,
-          seatLabel: t.seat
-            ? t.seat.label || `${t.seat.row}${t.seat.number}`
-            : `#${t.seatId}`,
-          audienceLabel:
-            t.audienceType === EAudienceType.ADULT
-              ? null
-              : AUDIENCE_LABELS[t.audienceType],
-        }));
-
-      await this.mailService.sendBookingConfirmationEmail({
-        toEmail: contact.email,
-        customerName: contact.name,
-        orderPath: getBookingPath(booking),
-        bookingCode: booking.bookingCode,
-        movieTitle: booking.showtime?.movie?.title ?? 'Phim',
-        cinemaName: booking.showtime?.room?.cinema?.name ?? 'Rạp chiếu',
-        roomName: booking.showtime?.room?.name ?? 'Phòng chiếu',
-        showtimeStart: booking.showtime?.publicStartTime ?? new Date(),
-        seatLabels: emailTickets.map((t) => t.seatLabel),
-        totalAmount: booking.totalAmount,
-        tickets: emailTickets,
-      });
-    } catch (error) {
-      this.logger.error(
-        `Không gửi được email vé cho đơn #${bookingId}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-    }
+    void this.ticketEmailService.sendAfterPaid(booking.id);
   }
 
   /** Nhả khóa ghế trên Redis đúng chủ giữ rồi cập nhật sơ đồ ghế. */

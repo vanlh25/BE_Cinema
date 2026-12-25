@@ -29,6 +29,7 @@ import {
   PaymentService,
 } from './payment.service';
 import type { IMoMoIpnPayload } from './services/momo.service';
+import { IResendResult, TicketEmailService } from './services/ticket-email.service';
 import type { VnpayQueryParams } from './services/vnpay.service';
 
 @Controller('payments')
@@ -36,6 +37,7 @@ export class PaymentController {
   constructor(
     private readonly paymentService: PaymentService,
     private readonly configService: ConfigService,
+    private readonly ticketEmailService: TicketEmailService,
   ) {}
 
   @Get('prepare/:bookingId')
@@ -59,6 +61,17 @@ export class PaymentController {
   ): Promise<ApiResponse<ICreatePaymentUrlResponse>> {
     const clientIp = this.extractClientIpv4(req);
     return this.paymentService.createPaymentUrl(actor, dto, clientIp);
+  }
+
+  @Post('bookings/:bookingId/resend-tickets')
+  @UseGuards(BookingActorGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async resendTickets(
+    @CurrentActor() actor: BookingActor,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ): Promise<ApiResponse<IResendResult>> {
+    return this.ticketEmailService.resendForActor(bookingId, actor);
   }
 
   @Get('status/:bookingId')

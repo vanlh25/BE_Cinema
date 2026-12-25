@@ -21,6 +21,7 @@ import { EAudienceType } from '../../pricing/enums/pricing.enum';
 import { Refund } from '../entities/refund.entity';
 import { ScheduleChange } from '../entities/schedule-change.entity';
 import { ScheduleChangeService } from './schedule-change.service';
+import { IResendResult, TicketEmailService } from './ticket-email.service';
 
 const MAX_FAILS_PER_CODE = 5;
 // Nhiều người có thể dùng chung một mạng nên nới hơn giới hạn của từng mã đơn
@@ -51,6 +52,7 @@ export interface IGuestOrder {
   totalAmount: number;
   expiredAt: Date | null;
   concessions: Array<{ name: string; quantity: number }>;
+  concessionsDeliveredAt: Date | null;
   tickets: IGuestTicket[];
   refunds: Refund[];
   scheduleChange: ScheduleChange | null;
@@ -64,6 +66,7 @@ export class GuestOrderService {
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
     private readonly scheduleChangeService: ScheduleChangeService,
+    private readonly ticketEmailService: TicketEmailService,
   ) {}
 
   /**
@@ -105,6 +108,15 @@ export class GuestOrderService {
       guestSessionId: booking.guestSessionId ?? '',
     };
     return this.scheduleChangeService.choose(booking.id, guest, dto.action);
+  }
+
+  /** Gửi lại email vé; phải nhập đúng hai thông tin như lúc tra cứu. */
+  async resendTickets(
+    dto: LookupGuestOrderDto,
+    ip: string,
+  ): Promise<ApiResponse<IResendResult>> {
+    const booking = await this.findByContact(dto, ip);
+    return this.ticketEmailService.resendVerified(booking.id);
   }
 
   /** SECURITY: đếm lần sai theo cả mã đơn và địa chỉ mạng để không dò được số điện thoại hay mã đơn. */
@@ -212,6 +224,7 @@ export class GuestOrderService {
         name: item.product?.name ?? 'Bắp nước',
         quantity: item.quantity,
       })),
+      concessionsDeliveredAt: booking.concessionsDeliveredAt,
       tickets: [...booking.tickets]
         .sort((a, b) => a.id - b.id)
         .map((ticket) => ({

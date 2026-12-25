@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { BookingModule } from '../booking/booking.module';
 import { Booking } from '../booking/entities/booking.entity';
 import { SeatHold } from '../booking/entities/seat-hold.entity';
+import { ShiftModule } from '../shift/shift.module';
 import { MailModule } from '../mails/mail.module';
 import { TicketModule } from '../ticket/ticket.module';
 import { PaymentTransaction } from './entities/payment-transaction.entity';
@@ -22,6 +23,7 @@ import { PaymentReconcileService } from './services/payment-reconcile.service';
 import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
 import { StripeService } from './services/stripe.service';
+import { TicketEmailService } from './services/ticket-email.service';
 import { VnpayService } from './services/vnpay.service';
 
 @Module({
@@ -37,6 +39,7 @@ import { VnpayService } from './services/vnpay.service';
     TicketModule,
     forwardRef(() => BookingModule),
     MailModule,
+    ShiftModule,
   ],
   controllers: [PaymentController, RefundController, GuestOrderController],
   providers: [
@@ -51,6 +54,7 @@ import { VnpayService } from './services/vnpay.service';
     RefundDeskService,
     ScheduleChangeService,
     GuestOrderService,
+    TicketEmailService,
   ],
   exports: [PaymentService],
 })

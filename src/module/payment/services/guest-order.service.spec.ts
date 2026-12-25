@@ -2,17 +2,20 @@ import { DataSource } from 'typeorm';
 import { RedisService } from '../../redis/redis.service';
 import { GuestOrderService } from './guest-order.service';
 import { ScheduleChangeService } from './schedule-change.service';
+import { TicketEmailService } from './ticket-email.service';
 
 describe('GuestOrderService', () => {
   const findOne = jest.fn();
   const redis = { get: jest.fn(), incrementWithTtl: jest.fn() };
   const choose = jest.fn();
+  const resendVerified = jest.fn();
   const service = new GuestOrderService(
     {
       getRepository: () => ({ findOne, find: jest.fn().mockResolvedValue([]) }),
     } as unknown as DataSource,
     redis as unknown as RedisService,
     { choose } as unknown as ScheduleChangeService,
+    { resendVerified } as unknown as TicketEmailService,
   );
   const order = {
     id: 5,
@@ -61,6 +64,15 @@ describe('GuestOrderService', () => {
       null,
     ]);
     expect(redis.incrementWithTtl).not.toHaveBeenCalled();
+  });
+
+  it('chỉ gửi lại vé khi hai thông tin cùng khớp', async () => {
+    await service.resendTickets(dto, '1.1.1.1');
+    expect(resendVerified).toHaveBeenCalledWith(5);
+    await expect(service.resendTickets(dto, '1.1.1.1')).rejects.toMatchObject({
+      response: { error: { code: 'BOOKING_NOT_FOUND' } },
+    });
+    expect(resendVerified).toHaveBeenCalledTimes(1);
   });
 
   it('nhập sai thì đếm theo mã đơn và địa chỉ mạng', async () => {

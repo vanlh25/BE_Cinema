@@ -301,6 +301,39 @@ describe('PaymentService & Signature Verification', () => {
       await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
     });
 
+    describe('đơn tại quầy', () => {
+      const counterOrder = { ...pendingBooking, source: EBookingSource.OFFLINE, staffId: 7 };
+      const staff = { ...customerUser, id: 7, role: EUserRole.STAFF };
+      const collect = (method: EPaymentMethod, referenceCode?: string) =>
+        paymentService.createPaymentUrl(staff, { bookingId: 4, method, referenceCode }, '127.0.0.1');
+
+      beforeEach(() => bookingRepo.findOne.mockResolvedValue(counterOrder));
+
+      it('chuyển khoản và thẻ phải có mã giao dịch, tiền mặt thì không', async () => {
+        await expect(collect(EPaymentMethod.BANK_TRANSFER)).rejects.toMatchObject({
+          response: { error: { code: 'REFERENCE_CODE_REQUIRED' } },
+        });
+        await collect(EPaymentMethod.CASH, 'THUA');
+        expect(settlement.confirmDirectPayment).toHaveBeenLastCalledWith(
+          4, 'CASH', expect.any(String), 'COUNTER', 200000, { staffId: 7, referenceCode: null },
+        );
+        await collect(EPaymentMethod.CARD, 'REF123');
+        expect(settlement.confirmDirectPayment).toHaveBeenLastCalledWith(
+          4, 'CARD', expect.any(String), 'COUNTER', 200000, { staffId: 7, referenceCode: 'REF123' },
+        );
+      });
+
+      it('khách gắn với đơn không tự xác nhận được, kể cả đơn 0 đồng', async () => {
+        bookingRepo.findOne.mockResolvedValue({ ...counterOrder, totalAmount: 0 });
+        await expect(pay(EPaymentMethod.CASH)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+        expect(settlement.confirmDirectPayment).not.toHaveBeenCalled();
+      });
+
+      it('không mở cổng trực tuyến cho đơn tại quầy', async () => {
+        await expect(collect(EPaymentMethod.MOMO)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      });
+    });
+
     it('mỗi lần mở VNPay dùng một mã giao dịch khác nhau', async () => {
       bookingRepo.findOne.mockResolvedValue(pendingBooking);
       manager.findOne.mockResolvedValue(pendingBooking);
