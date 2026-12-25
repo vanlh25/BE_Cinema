@@ -1,35 +1,38 @@
 import { Module } from '@nestjs/common';
-import { MailerModule } from '@nestjs-modules/mailer';
 import { ConfigService } from '@nestjs/config';
+import { createTransport } from 'nodemailer';
 import { ENV_VARS } from '../../constants/env.constants';
-import { MailService } from './mail.service';
+import { MAIL_TRANSPORT, MailService } from './mail.service';
+
+const DEFAULT_MAIL_PORT = 587;
+const IMPLICIT_TLS_PORT = 465;
 
 @Module({
-  imports: [
-    MailerModule.forRootAsync({
+  providers: [
+    {
+      provide: MAIL_TRANSPORT,
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
         // Ép kiểu số nguyên cho MAIL_PORT vì giá trị đọc từ .env luôn là string ở runtime
-        const mailPort = Number(config.get<string>(ENV_VARS.MAIL_PORT)) || 587;
+        const port =
+          Number(config.get<string>(ENV_VARS.MAIL_PORT)) || DEFAULT_MAIL_PORT;
 
-        return {
-          transport: {
+        return createTransport(
+          {
             host: config.get<string>(ENV_VARS.MAIL_HOST),
-            port: mailPort,
-            secure: mailPort === 465,
+            port,
+            secure: port === IMPLICIT_TLS_PORT,
             auth: {
               user: config.get<string>(ENV_VARS.MAIL_USER),
               pass: config.get<string>(ENV_VARS.MAIL_PASS),
             },
           },
-          defaults: {
-            from: config.get<string>(ENV_VARS.MAIL_FROM),
-          },
-        };
+          { from: config.get<string>(ENV_VARS.MAIL_FROM) },
+        );
       },
-    }),
+    },
+    MailService,
   ],
-  providers: [MailService],
-  exports: [MailerModule, MailService],
+  exports: [MailService],
 })
 export class MailModule {}
