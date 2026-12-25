@@ -29,6 +29,8 @@ interface IPostgresDriverError {
 const PG_ERROR_UNIQUE_VIOLATION = '23505';
 const PG_ERROR_FOREIGN_KEY_VIOLATION = '23503';
 const PG_ERROR_INVALID_TEXT_REPRESENTATION = '22P02';
+// NestJS tự thêm đường dẫn như "guest." hay "concessions.0." trước thông báo của trường lồng nhau
+const NESTED_FIELD_PREFIX = /^(?:\w+\.)+(?=\S)/;
 
 /**
  * Bộ lọc ngoại lệ toàn cục chuẩn hóa mọi lỗi HTTP và lỗi PostgreSQL/hệ thống
@@ -164,7 +166,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (typeof responseBody === 'object' && responseBody !== null) {
       const errorObj = responseBody as IHttpErrorObject;
       if (Array.isArray(errorObj.message) && errorObj.message.length > 0) {
-        return errorObj.message[0];
+        return errorObj.message[0].replace(NESTED_FIELD_PREFIX, '');
       }
       if (typeof errorObj.message === 'string' && errorObj.message.length > 0) {
         return errorObj.message;
