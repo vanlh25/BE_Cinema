@@ -24,17 +24,23 @@ const SAFE_LINK = /^(\/(?![/\\])|https:\/\/)\S*$/;
 const HTTPS_URL = { protocols: ['https'], require_protocol: true };
 const MAX_SORT_ORDER = 999;
 
-/** Tạo và sửa đều gửi đủ các trường của banner. */
+/** Tạo và sửa banner gắn với một bộ phim hiển thị ở Hero đầu trang chủ. */
 export class SaveBannerDto {
-  @Transform(trimText)
-  @IsString({ message: 'Tiêu đề phải là chuỗi ký tự' })
-  @IsNotEmpty({ message: 'Vui lòng nhập tiêu đề' })
-  @MaxLength(150, { message: 'Tiêu đề tối đa 150 ký tự' })
-  title: string;
+  @IsInt({ message: 'Vui lòng chọn phim cho banner' })
+  @Min(1, { message: 'Mã phim không hợp lệ' })
+  movieId: number;
 
-  @IsUrl(HTTPS_URL, { message: 'Vui lòng tải ảnh banner lên' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsString({ message: 'Tiêu đề phải là chuỗi ký tự' })
+  @MaxLength(150, { message: 'Tiêu đề tối đa 150 ký tự' })
+  title?: string | null;
+
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsUrl(HTTPS_URL, { message: 'Địa chỉ ảnh banner không hợp lệ' })
   @MaxLength(1000, { message: 'Địa chỉ ảnh quá dài' })
-  imageUrl: string;
+  imageUrl?: string | null;
 
   @IsOptional()
   @Transform(emptyToNull)
