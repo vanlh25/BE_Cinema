@@ -586,7 +586,6 @@ describe('BookingService', () => {
       fullName: 'Khách lẻ',
       phone: '0901234567',
       email: 'khach@example.com',
-      isTermsAccepted: true,
     };
     const order = { showtimeId: 1, seatIds: [101] };
 
@@ -641,12 +640,24 @@ describe('BookingService', () => {
       );
     });
 
-    it('bắt đăng nhập khi email đã có tài khoản, không tạo đơn', async () => {
+    it('vẫn cho mua không cần đăng nhập dù email đã có tài khoản', async () => {
       userRepo.exists.mockResolvedValue(true);
+      seatHoldRepo.find.mockResolvedValue([]);
+      queryRunnerMock.manager.findOne.mockResolvedValue(null);
+      bookingRepo.findOne.mockResolvedValue({ id: 501 });
+
       await expect(
         create({ guest: { ...buyer, isAgeConfirmed: true } }),
-      ).rejects.toMatchObject(withCode('ACCOUNT_EXISTS'));
-      expect(dataSourceMock.createQueryRunner).not.toHaveBeenCalled();
+      ).resolves.toMatchObject({ success: true });
+      expect(userRepo.exists).not.toHaveBeenCalled();
+      expect(queryRunnerMock.manager.create).toHaveBeenCalledWith(
+        Booking,
+        expect.objectContaining({
+          userId: undefined,
+          guestSessionId: 'g_abc',
+          guestEmail: buyer.email,
+        }),
+      );
     });
 
     it('lưu thông tin khách vào đơn và chỉ chốt ghế của đúng phiên', async () => {

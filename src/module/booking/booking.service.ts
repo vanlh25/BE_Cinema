@@ -933,9 +933,7 @@ export class BookingService {
     );
     const { uniqueSeatIds, showtime, seats, concessionItems } = order;
 
-    const buyer = guest
-      ? await this.checkGuestInfo(dto.guest, showtime.movie)
-      : null;
+    const buyer = guest ? this.checkGuestInfo(dto.guest, showtime.movie) : null;
     const now = new Date();
     const expiredAt = new Date(now.getTime() + SEAT_HOLD_DURATION_MS);
     const bookingCode = this.generateBookingCode();
@@ -2069,14 +2067,14 @@ export class BookingService {
 
   /**
    * Kiểm tra thông tin người mua không có tài khoản.
+   * Không chặn kể cả khi email đã có tài khoản để khách vẫn mua vé nhanh được.
    *
    * @throws CustomException (400) Khi thiếu thông tin hoặc chưa xác nhận độ tuổi
-   * @throws CustomException (409) Khi email đã có tài khoản, người mua phải đăng nhập
    */
-  private async checkGuestInfo(
+  private checkGuestInfo(
     guest: GuestInfoDto | undefined,
     movie: Movie,
-  ): Promise<GuestInfoDto> {
+  ): GuestInfoDto {
     if (!guest) {
       throw new CustomException(
         HttpStatus.BAD_REQUEST,
@@ -2089,16 +2087,6 @@ export class BookingService {
         HttpStatus.BAD_REQUEST,
         'AGE_CONFIRMATION_REQUIRED',
         'Vui lòng xác nhận độ tuổi của người xem',
-      );
-    }
-    const hasAccount = await this.userRepository.exists({
-      where: { email: guest.email },
-    });
-    if (hasAccount) {
-      throw new CustomException(
-        HttpStatus.CONFLICT,
-        'ACCOUNT_EXISTS',
-        'Email này đã có tài khoản. Hãy đăng nhập để tiếp tục, ghế của bạn vẫn được giữ',
       );
     }
     return guest;

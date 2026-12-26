@@ -1,6 +1,5 @@
 import { Transform } from 'class-transformer';
 import {
-  Equals,
   IsBoolean,
   IsEmail,
   IsNotEmpty,
@@ -37,9 +36,6 @@ export class GuestInfoDto {
   @IsEmail({}, { message: 'Email không hợp lệ' })
   @MaxLength(255, { message: 'Email tối đa 255 ký tự' })
   email: string;
-
-  @Equals(true, { message: 'Bạn cần đồng ý với điều khoản sử dụng' })
-  isTermsAccepted: boolean;
 
   // Chỉ bắt buộc với phim có giới hạn tuổi
   @IsOptional()
