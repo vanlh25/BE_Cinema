@@ -17,11 +17,13 @@ export const GUEST_REQUESTS_PER_DAY = 20;
 export const MINUTE_SECONDS = 60;
 export const DAY_SECONDS = 24 * 60 * 60;
 
-export const CATALOG_CACHE_KEY = 'cache:ai-advisor:catalog';
+export const CATALOG_CACHE_KEY = 'cache:ai-advisor:catalog:v2';
 export const CATALOG_CACHE_TTL_SECONDS = 120;
 export const CATALOG_MAX_MOVIES = 80;
-export const CATALOG_MAX_SHOWTIMES = 400;
-export const CATALOG_SHOWTIME_DAYS = 7;
+export const CATALOG_MAX_SHOWTIMES = 800;
+export const CATALOG_SHOWTIME_DAYS = 14;
+export const CATALOG_HOLIDAY_DAYS = 60;
+export const USER_RECENT_BOOKINGS_LIMIT = 6;
 export const DESCRIPTION_MAX_LENGTH = 220;
 
 export const MAX_SUGGESTIONS = 4;

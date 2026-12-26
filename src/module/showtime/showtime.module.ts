@@ -24,6 +24,10 @@ import { ShowtimeService } from './showtime.service';
     ShowtimeSchedulerService,
     ShowtimeImpactService,
   ],
-  exports: [ShowtimeService, ShowtimeImpactService],
+  exports: [
+    ShowtimeService,
+    ShowtimeImpactService,
+    ShowtimeAvailabilityService,
+  ],
 })
 export class ShowtimeModule {}

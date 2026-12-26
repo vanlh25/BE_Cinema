@@ -17,8 +17,13 @@ import {
   IAdvisorCatalog,
 } from './advisor-catalog.service';
 import {
+  AdvisorUserContextService,
+  IAdvisorUserContext,
+} from './advisor-user-context.service';
+import {
   advisorAnswerSchema,
   buildSystemPrompt,
+  buildUserContextNote,
   describeNow,
   IAdvisorAnswer,
 } from './advisor-prompt';
@@ -50,6 +55,7 @@ export class AiAdvisorService {
   constructor(
     @Inject(GEMINI_CLIENT) private readonly gemini: GoogleGenAI | null,
     private readonly catalogService: AdvisorCatalogService,
+    private readonly userContextService: AdvisorUserContextService,
     private readonly redisService: RedisService,
     private readonly config: ConfigService,
     private readonly chatHistory: ChatHistoryService,
@@ -76,19 +82,21 @@ export class AiAdvisorService {
     // Bước 2: Giới hạn theo người hỏi để một người không dùng hết hạn mức chi phí
     await this.assertQuota(caller);
 
-    // Bước 3: Nạp phim và suất chiếu thật rồi gọi model
-    const catalog = await this.catalogService.getCatalog();
-    // Đã đăng nhập thì dùng hội thoại lưu ở máy chủ, không tin phần trình duyệt gửi lên
-    const history =
+    // Bước 3: Nạp dữ liệu thật của rạp + ngữ cảnh cá nhân (nếu đã đăng nhập) song song
+    const [catalog, history, userContext] = await Promise.all([
+      this.catalogService.getCatalog(),
+      // Đã đăng nhập thì dùng hội thoại lưu ở máy chủ, không tin phần trình duyệt gửi lên
       caller.userId === undefined
-        ? (dto.history ?? [])
-        : await this.chatHistory.getRecentTurns(
-            caller.userId,
-            MAX_HISTORY_ITEMS,
-          );
+        ? Promise.resolve(dto.history ?? [])
+        : this.chatHistory.getRecentTurns(caller.userId, MAX_HISTORY_ITEMS),
+      caller.userId === undefined
+        ? Promise.resolve(null)
+        : this.userContextService.loadForUser(caller.userId),
+    ]);
     const answer = await this.askModel(
       this.gemini,
       catalog,
+      userContext,
       dto.message,
       history,
     );
@@ -148,6 +156,7 @@ export class AiAdvisorService {
   private async askModel(
     client: GoogleGenAI,
     catalog: IAdvisorCatalog,
+    userContext: IAdvisorUserContext | null,
     message: string,
     history: ChatHistoryItemDto[],
   ): Promise<IAdvisorAnswer> {
@@ -173,7 +182,7 @@ export class AiAdvisorService {
             role: 'user',
             parts: [
               {
-                text: `(${describeNow(new Date())})\n${message}`,
+                text: `(${describeNow(new Date())})\n${buildUserContextNote(userContext)}\n\nCâu hỏi của khách:\n${message}`,
               },
             ],
           },
@@ -263,6 +272,8 @@ export class AiAdvisorService {
                     startTime: item.startTime,
                     cinemaName: item.cinemaName,
                     format: item.format,
+                    price: item.price,
+                    seatsLeft: item.seatsLeft,
                   },
                 ]
               : [];

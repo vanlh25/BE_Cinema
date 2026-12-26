@@ -5,6 +5,8 @@ export interface ISuggestedShowtime {
   startTime: string;
   cinemaName: string;
   format: string;
+  price?: number | null;
+  seatsLeft?: number;
 }
 
 export interface ISuggestedMovie {
