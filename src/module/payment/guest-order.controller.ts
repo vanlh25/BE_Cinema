@@ -14,10 +14,7 @@ import { ApiResponse } from '../../core/dto/ApiResponse.dto';
 import type { BookingActor } from '../../core/security/guest/booking-actor';
 import { CurrentActor } from '../../core/security/guest/booking-actor.decorator';
 import { BookingActorGuard } from '../../core/security/guest/booking-actor.guard';
-import {
-  GuestScheduleChoiceDto,
-  LookupGuestOrderDto,
-} from './dto/guest-order.dto';
+import { LookupGuestOrderDto } from './dto/guest-order.dto';
 import { GuestOrderService, IGuestOrder } from './services/guest-order.service';
 import { IResendResult } from './services/ticket-email.service';
 
@@ -33,16 +30,6 @@ export class GuestOrderController {
     @Ip() ip: string,
   ): Promise<ApiResponse<IGuestOrder>> {
     return this.guestOrderService.lookup(dto, ip);
-  }
-
-  @Post('schedule-choice')
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
-  @HttpCode(HttpStatus.OK)
-  async chooseSchedule(
-    @Body() dto: GuestScheduleChoiceDto,
-    @Ip() ip: string,
-  ): Promise<ApiResponse<null>> {
-    return this.guestOrderService.chooseSchedule(dto, ip);
   }
 
   @Post('resend-tickets')

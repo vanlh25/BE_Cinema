@@ -3,24 +3,15 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, FindOptionsWhere } from 'typeorm';
 import { ApiResponse } from '../../../core/dto/ApiResponse.dto';
 import { CustomException } from '../../../core/exceptions/custom.exception';
-import {
-  BookingActor,
-  IGuestActor,
-} from '../../../core/security/guest/booking-actor';
+import { BookingActor } from '../../../core/security/guest/booking-actor';
 import { Booking } from '../../booking/entities/booking.entity';
 import { EBookingStatus } from '../../booking/enums/booking.enum';
 import { isBookingOwner } from '../../booking/utils/booking-owner';
 import { normalizeVietnamPhone } from '../../booking/utils/vietnam-phone';
 import { RedisService } from '../../redis/redis.service';
 import { ETicketStatus } from '../../ticket/enums/ticket.enum';
-import {
-  GuestScheduleChoiceDto,
-  LookupGuestOrderDto,
-} from '../dto/guest-order.dto';
+import { LookupGuestOrderDto } from '../dto/guest-order.dto';
 import { EAudienceType } from '../../pricing/enums/pricing.enum';
-import { Refund } from '../entities/refund.entity';
-import { ScheduleChange } from '../entities/schedule-change.entity';
-import { ScheduleChangeService } from './schedule-change.service';
 import { IResendResult, TicketEmailService } from './ticket-email.service';
 
 const MAX_FAILS_PER_CODE = 5;
@@ -54,18 +45,15 @@ export interface IGuestOrder {
   concessions: Array<{ name: string; quantity: number }>;
   concessionsDeliveredAt: Date | null;
   tickets: IGuestTicket[];
-  refunds: Refund[];
-  scheduleChange: ScheduleChange | null;
 }
 
-/** Cho khách không tài khoản xem lại vé và chọn khi suất chiếu đổi giờ. */
+/** Cho khách không tài khoản xem lại vé và gửi lại email vé. */
 @Injectable()
 export class GuestOrderService {
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
-    private readonly scheduleChangeService: ScheduleChangeService,
     private readonly ticketEmailService: TicketEmailService,
   ) {}
 
@@ -95,19 +83,6 @@ export class GuestOrderService {
       throw this.notFound();
     }
     return this.toResponse(booking);
-  }
-
-  /** Giữ vé hoặc hoàn tiền sau khi suất đổi giờ; phải nhập đúng hai thông tin như lúc tra cứu. */
-  async chooseSchedule(
-    dto: GuestScheduleChoiceDto,
-    ip: string,
-  ): Promise<ApiResponse<null>> {
-    const booking = await this.findByContact(dto, ip);
-    const guest: IGuestActor = {
-      role: 'GUEST',
-      guestSessionId: booking.guestSessionId ?? '',
-    };
-    return this.scheduleChangeService.choose(booking.id, guest, dto.action);
   }
 
   /** Gửi lại email vé; phải nhập đúng hai thông tin như lúc tra cứu. */
@@ -183,28 +158,7 @@ export class GuestOrderService {
   }
 
   /** Chỉ trả những gì khách cần, không trả nguyên bản ghi trong database. */
-  private async toResponse(
-    booking: Booking,
-  ): Promise<ApiResponse<IGuestOrder>> {
-    const [refunds, scheduleChange] = await Promise.all([
-      this.dataSource.getRepository(Refund).find({
-        where: { bookingId: booking.id },
-        select: [
-          'id',
-          'method',
-          'amount',
-          'reason',
-          'status',
-          'refundCode',
-          'refundedAt',
-          'createdAt',
-        ],
-        order: { id: 'ASC' },
-      }),
-      this.dataSource
-        .getRepository(ScheduleChange)
-        .findOne({ where: { bookingId: booking.id } }),
-    ]);
+  private toResponse(booking: Booking): ApiResponse<IGuestOrder> {
     const { showtime } = booking;
     const isPaid = booking.status === EBookingStatus.PAID;
     return new ApiResponse(true, 'Lấy thông tin vé thành công', {
@@ -241,8 +195,6 @@ export class GuestOrderService {
               ? ticket.qrCode
               : null,
         })),
-      refunds,
-      scheduleChange,
     });
   }
 }

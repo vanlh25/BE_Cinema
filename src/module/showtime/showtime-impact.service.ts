@@ -133,7 +133,7 @@ export class ShowtimeImpactService {
     const orders = affected.reduce((sum, item) => sum + item.orderCount, 0);
     const orderText =
       orders > 0
-        ? ` ${orders} đơn với ${seats} ghế đã đặt sẽ bị hủy, khách được gửi email và hoàn tiền.`
+        ? ` ${orders} đơn với ${seats} ghế đã đặt sẽ bị ảnh hưởng và khách sẽ được thông báo.`
         : ' Chưa có khách đặt các suất này.';
     this.requireConfirmation(
       `Có ${affected.length} suất chiếu sắp tới sẽ bị hủy.${orderText} Suất đã hủy không mở lại được.`,
@@ -213,7 +213,7 @@ export class ShowtimeImpactService {
     );
   }
 
-  /** Bắt đầu hủy đơn và hoàn tiền sau khi đã lưu; sót đơn nào thì tác vụ mỗi phút xử lý tiếp. */
+  /** Phát sự kiện sau khi đã hủy suất chiếu để thông báo tới khách hàng liên quan. */
   announceCancelled(affected: IAffectedShowtime[]): void {
     for (const { id } of affected) {
       this.eventEmitter.emit('showtime.cancelled', { showtimeId: id });

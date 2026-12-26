@@ -33,16 +33,14 @@ import {
   EPaymentChannel,
   EPaymentMethod,
   EPaymentStatus,
-  ERefundReason,
 } from '../enums/payment.enum';
-import { openRefund } from '../utils/open-refund';
 import { restoreBookingResources } from '../utils/restore-booking-resources';
 import { TicketEmailService } from './ticket-email.service';
 
 // Kết quả ghi nhận một khoản tiền cổng báo đã thu
 export enum ESettlement {
   CONFIRMED = 'CONFIRMED',
-  REFUND_PENDING = 'REFUND_PENDING',
+  REJECTED = 'REJECTED',
   ALREADY_SETTLED = 'ALREADY_SETTLED',
 }
 
@@ -59,19 +57,6 @@ export interface ICounterCollection {
 }
 
 type CounterReceipt = Pick<Payment, 'shiftId' | 'referenceCode'>;
-
-const REFUND_MESSAGES: Record<ERefundReason, (code: string) => string> = {
-  [ERefundReason.DUPLICATE_PAYMENT]: (code) =>
-    `Đơn ${code} đã được thanh toán trước đó. Khoản tiền trả thêm sẽ được hoàn lại cho bạn.`,
-  [ERefundReason.LATE_PAYMENT]: (code) =>
-    `Chúng tôi nhận được tiền cho đơn ${code} sau khi đơn đã đóng. Số tiền sẽ được hoàn lại cho bạn.`,
-  [ERefundReason.AMOUNT_MISMATCH]: (code) =>
-    `Số tiền bạn vừa trả không khớp với tổng tiền của đơn ${code}. Khoản này sẽ được hoàn lại cho bạn.`,
-  [ERefundReason.SHOWTIME_CANCELLED]: (code) =>
-    `Suất chiếu của đơn ${code} đã bị hủy. Tiền vé sẽ được hoàn lại cho bạn.`,
-  [ERefundReason.SCHEDULE_CHANGED]: (code) =>
-    `Tiền vé của đơn ${code} sẽ được hoàn lại cho bạn.`,
-};
 
 /**
  * Nơi duy nhất được phép đổi trạng thái đơn theo kết quả thanh toán.
@@ -97,7 +82,7 @@ export class PaymentSettlementService {
   ) {}
 
   /**
-   * Ghi nhận khoản tiền cổng đã thu: xuất vé nếu khớp đơn, ngược lại đưa vào chờ hoàn tiền.
+   * Ghi nhận khoản tiền cổng đã thu: xuất vé nếu khớp đơn, ngược lại từ chối giao dịch không hợp lệ.
    *
    * @param transactionId Lần thanh toán nhận được tiền
    * @param receivedAmount Số tiền VND cổng báo; null khi không xác định được
@@ -126,16 +111,12 @@ export class PaymentSettlementService {
           'Không tìm thấy giao dịch thanh toán',
         );
       }
-      if (
-        transaction.status === EPaymentStatus.SUCCESS ||
-        transaction.status === EPaymentStatus.REFUND_PENDING ||
-        transaction.status === EPaymentStatus.REFUNDED
-      ) {
+      if (transaction.status === EPaymentStatus.SUCCESS) {
         return { settlement: ESettlement.ALREADY_SETTLED } as const;
       }
 
-      // Bước 2: Lưu dấu vết khoản tiền dù kết quả là xuất vé hay hoàn lại
-      const refundReason = this.findRefundReason(
+      // Bước 2: Kiểm tra đơn còn chờ thanh toán và số tiền khớp hoàn toàn
+      const rejectReason = this.findRejectReason(
         booking,
         transaction,
         receivedAmount,
@@ -145,38 +126,19 @@ export class PaymentSettlementService {
         PaymentTransaction,
         { id: transaction.id },
         {
-          status: refundReason
-            ? EPaymentStatus.REFUND_PENDING
-            : EPaymentStatus.SUCCESS,
-          refundReason,
+          status: rejectReason ? EPaymentStatus.FAILED : EPaymentStatus.SUCCESS,
           receivedAmount,
           gatewayTransactionCode,
           paidAt,
         },
       );
 
-      // Bước 3: Tiền không dùng được cho đơn thì chỉ ghi nhận chờ hoàn, không động tới vé
-      if (refundReason) {
-        await openRefund(manager, {
-          bookingId: booking.id,
-          paymentTransactionId: transaction.id,
-          method: transaction.method,
-          // Cổng không cho biết số thực nhận thì tạm ghi số tiền của link, quản lý đối chiếu lại
-          amount: receivedAmount || transaction.amount,
-          reason: refundReason,
-          paymentCode: gatewayTransactionCode,
-        });
-        await this.markSummaryForRefund(
-          manager,
-          booking,
-          transaction,
-          receivedAmount,
-          gatewayTransactionCode,
-        );
+      // Bước 3: Giao dịch không hợp lệ thì ghi nhận FAILED, không xuất vé
+      if (rejectReason) {
         return {
-          settlement: ESettlement.REFUND_PENDING,
+          settlement: ESettlement.REJECTED,
           booking,
-          refundReason,
+          rejectReason,
           method: transaction.method,
         } as const;
       }
@@ -195,16 +157,10 @@ export class PaymentSettlementService {
     if (outcome.settlement === ESettlement.CONFIRMED) {
       await this.runAfterPaid(outcome.paidOrder);
     }
-    if (outcome.settlement === ESettlement.REFUND_PENDING) {
-      const { booking, refundReason, method } = outcome;
-      this.logger.error(
-        `Cần hoàn tiền: đơn ${booking.bookingCode} nhận tiền qua ${method}, lý do ${refundReason}`,
-      );
-      this.notify(
-        booking.userId,
-        'Thanh toán cần hoàn tiền',
-        REFUND_MESSAGES[refundReason](booking.bookingCode),
-        ENotificationType.SYSTEM,
+    if (outcome.settlement === ESettlement.REJECTED) {
+      const { booking, rejectReason, method } = outcome;
+      this.logger.warn(
+        `Từ chối giao dịch không hợp lệ: đơn ${booking.bookingCode} qua ${method}, lý do ${rejectReason}`,
       );
     }
     return outcome.settlement;
@@ -396,65 +352,26 @@ export class PaymentSettlementService {
     });
   }
 
-  /** Tìm lý do khiến khoản tiền không dùng được cho đơn; null nghĩa là tiền hợp lệ. */
-  private findRefundReason(
+  /** Tìm lý do khiến khoản tiền không hợp lệ cho đơn; null nghĩa là tiền hợp lệ. */
+  private findRejectReason(
     booking: Booking,
     transaction: PaymentTransaction,
     receivedAmount: number | null,
-  ): ERefundReason | null {
+  ): string | null {
     if (booking.status === EBookingStatus.PAID) {
-      return ERefundReason.DUPLICATE_PAYMENT;
+      return 'DUPLICATE_PAYMENT';
     }
     if (booking.status !== EBookingStatus.PENDING) {
-      return ERefundReason.LATE_PAYMENT;
+      return 'LATE_PAYMENT';
     }
     // Vế sau bắt trường hợp khách đổi bắp nước rồi quay lại trả bằng link cũ
     if (
       receivedAmount !== transaction.amount ||
       transaction.amount !== booking.totalAmount
     ) {
-      return ERefundReason.AMOUNT_MISMATCH;
+      return 'AMOUNT_MISMATCH';
     }
     return null;
-  }
-
-  /** Đơn đã đóng thì phần thanh toán tổng hợp cũng phải cho thấy còn tiền cần hoàn. */
-  private async markSummaryForRefund(
-    manager: EntityManager,
-    booking: Booking,
-    transaction: PaymentTransaction,
-    receivedAmount: number | null,
-    gatewayTransactionCode: string | null,
-  ): Promise<void> {
-    // Đơn đã trả hoặc còn chờ trả giữ nguyên phần tổng hợp, khoản thừa đã nằm ở lần thanh toán
-    if (
-      booking.status === EBookingStatus.PAID ||
-      booking.status === EBookingStatus.PENDING
-    ) {
-      return;
-    }
-    const summary = await manager.findOne(Payment, {
-      where: { bookingId: booking.id },
-    });
-    // Khoản đã hoàn trước đó giữ nguyên, khoản mới nằm ở danh sách hoàn tiền
-    if (
-      !summary ||
-      summary.status === EPaymentStatus.REFUND_PENDING ||
-      summary.status === EPaymentStatus.REFUNDED
-    ) {
-      return;
-    }
-    await manager.update(
-      Payment,
-      { id: summary.id },
-      {
-        status: EPaymentStatus.REFUND_PENDING,
-        method: transaction.method,
-        amount: receivedAmount ?? transaction.amount,
-        transactionCode: `TXN-${gatewayTransactionCode ?? transaction.gatewayOrderCode}`,
-        paymentDate: new Date(),
-      },
-    );
   }
 
   /** Chuyển đơn đã khóa sang PAID, xuất vé và cộng điểm; phải gọi bên trong transaction. */
@@ -510,7 +427,7 @@ export class PaymentSettlementService {
   }
 
   /**
-   * Cộng điểm và nhớ số điểm trên đơn để khi hoàn tiền thu lại đúng bằng đó.
+   * Cộng điểm theo hạng của khách và lưu số điểm đã cộng trên đơn.
    *
    * @param spendBefore Tiền đã trả trong 12 tháng, null khi đơn không được tích điểm
    */

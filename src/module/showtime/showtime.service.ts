@@ -24,7 +24,6 @@ import {
 import { HOME_CACHE_KEY } from '../home/home.service';
 import { Movie } from '../movie/entities/movie.entity';
 import { EMovieFormat, EMovieStatus } from '../movie/enums/movie.enum';
-import { recordScheduleChange } from '../payment/utils/record-schedule-change';
 import { RedisService } from '../redis/redis.service';
 import { Ticket } from '../ticket/entities/ticket.entity';
 import { resolveSeatCell, resolveSeatType } from '../cinema/utils/seat-layout';
@@ -786,19 +785,9 @@ export class ShowtimeService {
     }
 
     const updated = await this.rejectOverlap(() =>
-      this.dataSource.transaction(async (manager) => {
-        const saved = await manager.save(Showtime, showtime);
-        // Lưu quyền chọn của khách cùng lúc với giờ mới để không đơn nào bị bỏ sót
-        if (isTimeChanged && !isCancelled) {
-          await recordScheduleChange(
-            manager,
-            id,
-            oldPublicStart,
-            newPublicStart,
-          );
-        }
-        return saved;
-      }),
+      this.dataSource.transaction((manager) =>
+        manager.save(Showtime, showtime),
+      ),
     );
     await this.invalidateHomeCache();
 
@@ -1125,7 +1114,7 @@ export class ShowtimeService {
       this.impactService.assertCancelConfirmed([affected], false);
     }
     this.impactService.requireConfirmation(
-      `Suất này có ${affected.orderCount} đơn với ${affected.seatCount} ghế đã đặt. Khách sẽ được gửi email để chọn giữ vé hoặc hoàn tiền.`,
+      `Suất này có ${affected.orderCount} đơn với ${affected.seatCount} ghế đã đặt. Khách sẽ được gửi thông báo về giờ chiếu mới.`,
     );
   }
 

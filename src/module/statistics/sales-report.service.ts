@@ -68,7 +68,7 @@ export class SalesReportService {
   ) {}
 
   /**
-   * Tổng hợp các đơn đã trả tiền trong khoảng ngày; đơn đã hoàn tiền không tính.
+   * Tổng hợp các đơn đã trả tiền trong khoảng ngày.
    *
    * @throws CustomException (400) Khi khoảng ngày sai hoặc dài hơn một năm
    */

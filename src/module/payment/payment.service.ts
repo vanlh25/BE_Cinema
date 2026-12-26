@@ -84,7 +84,6 @@ export interface IPaymentStatusResponse {
   bookingCode: string;
   status: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
   isLastAttemptFailed: boolean;
-  hasPendingRefund: boolean;
   expiredAt?: Date;
   paymentMethod?: EPaymentMethod;
   transactionCode?: string;
@@ -605,13 +604,10 @@ export class PaymentService {
       booking = (await this.bookingRepository.findOne(query)) ?? booking;
     }
 
-    const refundCount = await this.transactionRepository.count({
-      where: { bookingId: booking.id, status: EPaymentStatus.REFUND_PENDING },
-    });
     return new ApiResponse(
       true,
       'Lấy trạng thái thanh toán thành công',
-      this.toPaymentStatusResponse(booking, refundCount > 0),
+      this.toPaymentStatusResponse(booking),
     );
   }
 
@@ -656,7 +652,7 @@ export class PaymentService {
       return { RspCode: '02', Message: 'Order already confirmed' };
     }
 
-    // Bước 2: Ghi nhận kết quả, kể cả khi lệch tiền thì vẫn phải lưu lại để hoàn
+    // Bước 2: Ghi nhận kết quả giao dịch
     await this.reconcileService.applyResult(
       transaction,
       this.vnpayService.toGatewayResult(query),
@@ -782,11 +778,7 @@ export class PaymentService {
 
   /** Khoản tiền này đã được ghi nhận, không xử lý lại. */
   private isSettled(transaction: PaymentTransaction): boolean {
-    return (
-      transaction.status === EPaymentStatus.SUCCESS ||
-      transaction.status === EPaymentStatus.REFUND_PENDING ||
-      transaction.status === EPaymentStatus.REFUNDED
-    );
+    return transaction.status === EPaymentStatus.SUCCESS;
   }
 
   /** Xử lý lần quay về; lỗi chỉ ghi log vì khách vẫn phải được đưa tới trang kết quả. */
@@ -843,10 +835,7 @@ export class PaymentService {
     }
   }
 
-  private toPaymentStatusResponse(
-    booking: Booking,
-    hasPendingRefund: boolean,
-  ): IPaymentStatusResponse {
+  private toPaymentStatusResponse(booking: Booking): IPaymentStatusResponse {
     const statusByBooking: Record<
       EBookingStatus,
       IPaymentStatusResponse['status']
@@ -864,7 +853,6 @@ export class PaymentService {
       isLastAttemptFailed:
         booking.status === EBookingStatus.PENDING &&
         booking.payment?.status === EPaymentStatus.FAILED,
-      hasPendingRefund,
       expiredAt: booking.expiredAt,
       paymentMethod: booking.payment?.method,
       transactionCode: booking.payment?.transactionCode,

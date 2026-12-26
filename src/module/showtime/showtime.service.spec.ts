@@ -108,21 +108,14 @@ describe('ShowtimeService.update', () => {
     ).resolves.toMatchObject({ success: true });
   });
 
-  it('lets every order choose again when the time changes', async () => {
+  it('asks for confirmation before moving a showtime with orders', async () => {
     orderCount = 2;
     const publicStartTime = inHours(30).toISOString();
     await expect(update({ publicStartTime })).rejects.toMatchObject(
       code('CONFIRMATION_REQUIRED'),
     );
     await update({ publicStartTime, isConfirmed: true });
-    expect(upsert).toHaveBeenCalledWith(
-      expect.anything(),
-      [
-        expect.objectContaining({ bookingId: 1, choice: 'PENDING' }),
-        expect.objectContaining({ bookingId: 2 }),
-      ],
-      ['bookingId'],
-    );
+    expect(upsert).not.toHaveBeenCalled();
     expect(emit).toHaveBeenCalledWith(
       'showtime.changed',
       expect.objectContaining({ showtimeId: 1 }),

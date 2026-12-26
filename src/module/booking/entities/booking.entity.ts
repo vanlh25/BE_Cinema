@@ -73,7 +73,7 @@ export class Booking {
   @Column({ default: 0 })
   pointsUsed: number;
 
-  // Điểm đã cộng khi trả tiền; mỗi hạng một mức nên phải lưu để thu lại đúng số khi hoàn tiền
+  // Điểm đã cộng khi trả tiền
   @Column({ type: 'integer', default: 0 })
   pointsEarned: number;
 

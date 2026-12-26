@@ -1,20 +1,17 @@
 import { DataSource } from 'typeorm';
 import { RedisService } from '../../redis/redis.service';
 import { GuestOrderService } from './guest-order.service';
-import { ScheduleChangeService } from './schedule-change.service';
 import { TicketEmailService } from './ticket-email.service';
 
 describe('GuestOrderService', () => {
   const findOne = jest.fn();
   const redis = { get: jest.fn(), incrementWithTtl: jest.fn() };
-  const choose = jest.fn();
   const resendVerified = jest.fn();
   const service = new GuestOrderService(
     {
       getRepository: () => ({ findOne, find: jest.fn().mockResolvedValue([]) }),
     } as unknown as DataSource,
     redis as unknown as RedisService,
-    { choose } as unknown as ScheduleChangeService,
     { resendVerified } as unknown as TicketEmailService,
   );
   const order = {

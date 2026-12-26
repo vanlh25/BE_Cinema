@@ -304,7 +304,7 @@ export class ShiftService {
 
   /**
    * Cộng tiền đã thu của nhiều ca bằng một truy vấn. Không lọc theo trạng thái thanh toán:
-   * đơn hoàn tiền sau này không làm đổi số tiền đã thu trong ca.
+   * mỗi khoản thu tại quầy được tính đúng vào ca đã nhận tiền.
    */
   private async sumPayments(
     manager: EntityManager,

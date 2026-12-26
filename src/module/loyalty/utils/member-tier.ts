@@ -38,7 +38,7 @@ export function calculateEarnedPoints(
 
 /**
  * Tổng tiền các đơn đã trả trong 12 tháng gần nhất.
- * Đơn được hoàn tiền không còn PAID nên tự rời khỏi tổng; vé mua lúc chưa có tài khoản không tính.
+ * Chỉ tính đơn ở trạng thái PAID; vé mua lúc chưa có tài khoản không tính.
  */
 export async function loadMemberSpend(
   manager: EntityManager,

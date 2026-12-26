@@ -3,8 +3,6 @@ export enum EPaymentStatus {
   PENDING_PAYMENT = 'PENDING_PAYMENT',
   SUCCESS = 'SUCCESS',
   FAILED = 'FAILED',
-  REFUND_PENDING = 'REFUND_PENDING',
-  REFUNDED = 'REFUNDED',
 }
 
 export enum EPaymentMethod {
@@ -28,32 +26,6 @@ export const COUNTER_PAYMENT_METHODS: readonly EPaymentMethod[] = [
 export enum EPaymentChannel {
   ONLINE = 'ONLINE',
   COUNTER = 'COUNTER',
-}
-
-// Lý do một khoản tiền đã nhận phải trả lại cho khách
-export enum ERefundReason {
-  DUPLICATE_PAYMENT = 'DUPLICATE_PAYMENT',
-  LATE_PAYMENT = 'LATE_PAYMENT',
-  AMOUNT_MISMATCH = 'AMOUNT_MISMATCH',
-  SHOWTIME_CANCELLED = 'SHOWTIME_CANCELLED',
-  SCHEDULE_CHANGED = 'SCHEDULE_CHANGED',
-}
-
-export enum ERefundStatus {
-  PENDING = 'PENDING',
-  REFUNDED = 'REFUNDED',
-}
-
-// Lựa chọn của khách khi suất chiếu đổi giờ
-export enum EScheduleChoice {
-  PENDING = 'PENDING',
-  KEPT = 'KEPT',
-  REFUNDED = 'REFUNDED',
-}
-
-export enum EScheduleAction {
-  KEEP = 'KEEP',
-  REFUND = 'REFUND',
 }
 
 // Kết quả của một giao dịch theo lời cổng thanh toán, dùng chung cho mọi cổng

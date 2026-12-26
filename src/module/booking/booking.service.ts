@@ -42,8 +42,6 @@ import {
   resolveTier,
 } from '../loyalty/utils/member-tier';
 import { ENotificationType } from '../notification/enums/notification.enum';
-import { Refund } from '../payment/entities/refund.entity';
-import { ScheduleChange } from '../payment/entities/schedule-change.entity';
 import { restoreBookingResources } from '../payment/utils/restore-booking-resources';
 import { PricingService } from '../pricing/pricing.service';
 import { EAudienceType } from '../pricing/enums/pricing.enum';
@@ -121,23 +119,7 @@ export interface IShowtimeSeatsResponse {
   allUnavailableSeatIds: number[];
 }
 
-// Tình trạng hoàn tiền cho khách xem, không kèm ghi chú nội bộ của quản lý
-export type BookingRefund = Pick<
-  Refund,
-  | 'id'
-  | 'method'
-  | 'amount'
-  | 'reason'
-  | 'status'
-  | 'refundCode'
-  | 'refundedAt'
-  | 'createdAt'
->;
-
-export type BookingDetail = Booking & {
-  refunds: BookingRefund[];
-  scheduleChange: ScheduleChange | null;
-};
+export type BookingDetail = Booking;
 
 // Giá đã tính của một ghế trong đơn
 export interface IPricedSeat {
@@ -1327,30 +1309,7 @@ export class BookingService {
       );
     }
 
-    const [refunds, scheduleChange] = await Promise.all([
-      this.dataSource.getRepository(Refund).find({
-        where: { bookingId },
-        select: [
-          'id',
-          'method',
-          'amount',
-          'reason',
-          'status',
-          'refundCode',
-          'refundedAt',
-          'createdAt',
-        ],
-        order: { id: 'ASC' },
-      }),
-      this.dataSource
-        .getRepository(ScheduleChange)
-        .findOne({ where: { bookingId } }),
-    ]);
-    return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', {
-      ...booking,
-      refunds,
-      scheduleChange,
-    });
+    return new ApiResponse(true, 'Lấy chi tiết đơn đặt vé thành công', booking);
   }
 
   /**

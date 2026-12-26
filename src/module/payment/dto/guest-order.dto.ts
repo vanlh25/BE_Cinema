@@ -1,6 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsEnum, IsNotEmpty, IsString, MaxLength } from 'class-validator';
-import { EScheduleAction } from '../enums/payment.enum';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -20,9 +19,4 @@ export class LookupGuestOrderDto {
   @IsNotEmpty({ message: 'Vui lòng nhập email hoặc số điện thoại' })
   @MaxLength(255, { message: 'Email hoặc số điện thoại không hợp lệ' })
   contact: string;
-}
-
-export class GuestScheduleChoiceDto extends LookupGuestOrderDto {
-  @IsEnum(EScheduleAction, { message: 'Lựa chọn không hợp lệ' })
-  action: EScheduleAction;
 }

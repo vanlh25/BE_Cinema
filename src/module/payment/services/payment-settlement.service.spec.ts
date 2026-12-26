@@ -12,12 +12,10 @@ import { PointTransaction } from '../../loyalty/entities/point-transaction.entit
 import { User } from '../../users/entities/user.entity';
 import { PaymentTransaction } from '../entities/payment-transaction.entity';
 import { Payment } from '../entities/payment.entity';
-import { Refund } from '../entities/refund.entity';
 import {
   EPaymentChannel,
   EPaymentMethod,
   EPaymentStatus,
-  ERefundReason,
 } from '../enums/payment.enum';
 import {
   ESettlement,
@@ -190,66 +188,41 @@ describe('PaymentSettlementService', () => {
       'a second payment for a paid order',
       { status: EBookingStatus.PAID },
       90000,
-      ERefundReason.DUPLICATE_PAYMENT,
     ],
     [
       'money arriving after the order expired',
       { status: EBookingStatus.EXPIRED },
       90000,
-      ERefundReason.LATE_PAYMENT,
     ],
     [
       'money arriving after the order was cancelled',
       { status: EBookingStatus.CANCELLED },
       90000,
-      ERefundReason.LATE_PAYMENT,
     ],
-    [
-      'a different amount than requested',
-      {},
-      80000,
-      ERefundReason.AMOUNT_MISMATCH,
-    ],
-    ['an unknown amount', {}, null, ERefundReason.AMOUNT_MISMATCH],
+    ['a different amount than requested', {}, 80000],
+    ['an unknown amount', {}, null],
     [
       'an old link after the order total changed',
       { totalAmount: 120000 },
       90000,
-      ERefundReason.AMOUNT_MISMATCH,
     ],
-  ])(
-    'keeps %s for refund and issues no ticket',
-    async (_name, change, received, reason) => {
-      Object.assign(booking, change);
-      const statusBefore = booking.status;
+  ])('rejects %s and issues no ticket', async (_name, change, received) => {
+    Object.assign(booking, change);
+    const statusBefore = booking.status;
 
-      await expect(
-        service.settlePaidTransaction(5, received, 'M2'),
-      ).resolves.toBe(ESettlement.REFUND_PENDING);
+    await expect(
+      service.settlePaidTransaction(5, received, 'M2'),
+    ).resolves.toBe(ESettlement.REJECTED);
 
-      expect(transactions[0]).toMatchObject({
-        status: EPaymentStatus.REFUND_PENDING,
-        refundReason: reason,
-        receivedAmount: received,
-      });
-      // Khoản phải trả lại nằm trong danh sách hoàn tiền của quản lý
-      expect(save).toHaveBeenCalledWith(
-        Refund,
-        expect.objectContaining({
-          bookingId: 1,
-          paymentTransactionId: 5,
-          amount: received ?? 90000,
-          reason,
-        }),
-      );
-      expect(booking.status).toBe(statusBefore);
-      expect(generateTickets).not.toHaveBeenCalled();
-      expect(emit).toHaveBeenCalledWith(
-        'notification.create',
-        expect.objectContaining({ userId: 9 }),
-      );
-    },
-  );
+    expect(transactions[0]).toMatchObject({
+      status: EPaymentStatus.FAILED,
+      receivedAmount: received,
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(booking.status).toBe(statusBefore);
+    expect(generateTickets).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['member', 0, 9000],
@@ -277,10 +250,11 @@ describe('PaymentSettlementService', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
-  it('shows the refund on a closed order but never touches the summary of a paid one', async () => {
+  it('never touches the payment summary when rejecting a closed or already-paid order', async () => {
     booking.status = EBookingStatus.EXPIRED;
+    summary = { id: 7, status: EPaymentStatus.FAILED };
     await service.settlePaidTransaction(5, 90000, 'M3');
-    expect(summary?.status).toBe(EPaymentStatus.REFUND_PENDING);
+    expect(summary?.status).toBe(EPaymentStatus.FAILED);
 
     booking.status = EBookingStatus.PAID;
     summary = { id: 7, status: EPaymentStatus.SUCCESS };

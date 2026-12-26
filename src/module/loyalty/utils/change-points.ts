@@ -38,7 +38,7 @@ export async function changePoints(
   if (!isRevoking && user.loyaltyPoints + amount < 0) {
     return false;
   }
-  // Khách có thể đã dùng hết điểm thưởng trước khi rạp hoàn tiền: thu được bao nhiêu ghi bấy nhiêu
+  // Khách có thể đã dùng hết điểm thưởng trước đó: thu được bao nhiêu ghi bấy nhiêu
   const balanceAfter = Math.max(user.loyaltyPoints + amount, 0);
   const appliedAmount = balanceAfter - user.loyaltyPoints;
   if (appliedAmount === 0) {

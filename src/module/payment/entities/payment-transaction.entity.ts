@@ -9,11 +9,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Booking } from '../../booking/entities/booking.entity';
-import {
-  EPaymentMethod,
-  EPaymentStatus,
-  ERefundReason,
-} from '../enums/payment.enum';
+import { EPaymentMethod, EPaymentStatus } from '../enums/payment.enum';
 
 /**
  * Một lần khách mở cổng thanh toán. Một đơn có thể có nhiều lần thử,
@@ -54,16 +50,13 @@ export class PaymentTransaction {
   @Column({ type: 'varchar', length: 2048, nullable: true })
   payUrl: string | null;
 
-  // Mã giao dịch của cổng, cần để đối soát và hoàn tiền
+  // Mã giao dịch của cổng, cần để đối soát
   @Column({ type: 'varchar', nullable: true })
   gatewayTransactionCode: string | null;
 
   // Số tiền cổng báo đã thu, có thể khác amount khi bị lệch
   @Column({ type: 'integer', nullable: true })
   receivedAmount: number | null;
-
-  @Column({ type: 'enum', enum: ERefundReason, nullable: true })
-  refundReason: ERefundReason | null;
 
   // VNPay bắt gửi lại đúng thời điểm tạo link khi tra cứu giao dịch
   @Column({ type: 'timestamptz', nullable: true })

@@ -240,16 +240,16 @@ describe('PaymentService & Signature Verification', () => {
       });
     });
 
-    it.each([EPaymentStatus.SUCCESS, EPaymentStatus.REFUND_PENDING])(
-      'trả 02 và không xử lý lại khi giao dịch đã %s',
-      async (status) => {
-        transactionRepo.findOne.mockResolvedValue({ ...attempt, status });
-        await expect(
-          paymentService.processVnpayIPN(signedPayment()),
-        ).resolves.toMatchObject({ RspCode: '02' });
-        expect(reconcile.applyResult).not.toHaveBeenCalled();
-      },
-    );
+    it('trả 02 và không xử lý lại khi giao dịch đã SUCCESS', async () => {
+      transactionRepo.findOne.mockResolvedValue({
+        ...attempt,
+        status: EPaymentStatus.SUCCESS,
+      });
+      await expect(
+        paymentService.processVnpayIPN(signedPayment()),
+      ).resolves.toMatchObject({ RspCode: '02' });
+      expect(reconcile.applyResult).not.toHaveBeenCalled();
+    });
 
     it('xử lý trang quay về như IPN và trả mã đơn thật', async () => {
       transactionRepo.findOne.mockResolvedValue(attempt);
@@ -497,7 +497,6 @@ describe('PaymentService & Signature Verification', () => {
         data: {
           status: 'PENDING',
           isLastAttemptFailed: true,
-          hasPendingRefund: false,
         },
       });
     });

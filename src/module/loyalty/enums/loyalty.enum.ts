@@ -11,6 +11,6 @@ export enum EPointChange {
   USED = 'USED',
   // Trả lại điểm đã dùng khi đơn hủy, hết hạn hoặc khách bớt điểm
   RETURNED = 'RETURNED',
-  // Thu lại điểm thưởng khi đơn được hoàn tiền
+  // Thu lại điểm thưởng
   REVOKED = 'REVOKED',
 }

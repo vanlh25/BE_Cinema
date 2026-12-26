@@ -225,7 +225,7 @@ export class MailService {
   }
 
   /**
-   * Gửi email thông báo ngắn: hủy suất, đổi giờ, đã hoàn tiền.
+   * Gửi email thông báo ngắn: nhắc giờ chiếu, tài khoản nhân viên, v.v.
    *
    * @param payload Nội dung thuần chữ, mọi giá trị đều được escape trước khi chèn vào HTML
    */

@@ -87,18 +87,10 @@ export const AUDIT_ACTIONS: Readonly<Record<string, IAuditAction>> = {
     EAuditArea.BOOKING,
     'Giao bắp nước',
   ),
-  'POST /bookings/:id/schedule-choice': action(
-    EAuditArea.BOOKING,
-    'Chọn giữ vé hoặc hoàn tiền giúp khách',
-  ),
   'POST /payments/checkout': action(EAuditArea.BOOKING, 'Thu tiền đơn'),
   'POST /payments/bookings/:bookingId/resend-tickets': action(
     EAuditArea.BOOKING,
     'Gửi lại email vé',
-  ),
-  'POST /refunds/:id/complete': action(
-    EAuditArea.BOOKING,
-    'Xác nhận đã hoàn tiền',
   ),
 
   'POST /tickets/:qrCode/checkin': action(EAuditArea.TICKET, 'Soát vé'),

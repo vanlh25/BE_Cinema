@@ -403,7 +403,7 @@ export class TicketService {
   ): Promise<ApiResponse<Ticket[]>> {
     const { booking, count } = await this.dataSource.transaction(
       async (manager) => {
-        // Bước 1: Khóa đơn trước rồi mới khóa vé, cùng thứ tự với luồng hủy suất và hoàn tiền
+        // Bước 1: Khóa đơn trước rồi mới khóa vé để tránh deadlock
         const lockedBooking = await manager.findOne(Booking, {
           where: { bookingCode: bookingCode.trim() },
           lock: { mode: 'pessimistic_write' },
