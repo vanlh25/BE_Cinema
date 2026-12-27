@@ -82,24 +82,8 @@ export class NotificationService {
   }
 
   /**
-   * Lắng nghe sự kiện suất chiếu bị hủy.
-   */
-  @OnEvent('showtime.cancelled')
-  async handleShowtimeCancelled(payload: IShowtimeEventPayload): Promise<void> {
-    const movieLabel = payload.movieTitle
-      ? ` phim "${payload.movieTitle}"`
-      : '';
-    await this.notifyBookingsByShowtime(
-      payload.showtimeId,
-      'Suất chiếu bị hủy',
-      (bookingCode) =>
-        `Rất tiếc, suất chiếu${movieLabel} của đơn hàng ${bookingCode} đã bị hủy. Vui lòng liên hệ rạp để được hỗ trợ.`,
-      '/booking-history',
-    );
-  }
-
-  /**
    * Lắng nghe sự kiện suất chiếu bị đổi giờ.
+   * (Sự kiện showtime.cancelled do CancelledShowtimeService xử lý đóng đơn và gửi thông báo để tránh trùng/race condition.)
    */
   @OnEvent('showtime.changed')
   async handleShowtimeChanged(payload: IShowtimeEventPayload): Promise<void> {

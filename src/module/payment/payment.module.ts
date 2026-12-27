@@ -13,6 +13,7 @@ import { GuestOrderService } from './services/guest-order.service';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
 import { MomoService } from './services/momo.service';
+import { CancelledShowtimeService } from './services/cancelled-showtime.service';
 import { PaymentReconcileService } from './services/payment-reconcile.service';
 import { PaymentSettlementService } from './services/payment-settlement.service';
 import { PaypalService } from './services/paypal.service';
@@ -33,6 +34,7 @@ import { VnpayService } from './services/vnpay.service';
     PaymentService,
     PaymentSettlementService,
     PaymentReconcileService,
+    CancelledShowtimeService,
     MomoService,
     VnpayService,
     PaypalService,
