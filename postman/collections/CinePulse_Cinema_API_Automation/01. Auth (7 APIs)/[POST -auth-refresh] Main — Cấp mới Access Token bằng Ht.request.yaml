@@ -1,0 +1,21 @@
+$kind: http-request
+name: "[POST /auth/refresh] Main — Cấp mới Access Token bằng HttpOnly Refresh Cookie"
+url: "{{baseUrl}}/auth/refresh"
+method: POST
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Rotation cấp accessToken mới hợp lệ và cập nhật customer2Token', () => {
+        const d = pm.response.json().data;
+        pm.expect(d.accessToken).to.be.a('string').and.not.empty;
+        pm.expect(d.user).to.be.an('object');
+        pm.environment.set('customer2Token', d.accessToken);
+      });
+    language: text/javascript
+order: 12000

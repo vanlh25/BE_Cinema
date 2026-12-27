@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[PATCH /cinemas/rooms/:roomId/seats/:seatId/status] Exception — Khóa bảo trì ghế đã bán ở suất sắp chiếu bị chặn 409 SEAT_IN_USE"
+url: "{{baseUrl}}/cinemas/rooms/1/seats/1/status"
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "status": "MAINTENANCE"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 409', () => pm.response.to.have.status(409));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["SEAT_IN_USE"]).to.include(j.error.code); });
+    language: text/javascript
+order: 14000

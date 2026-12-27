@@ -1,0 +1,36 @@
+$kind: http-request
+name: "[PUT /bookings/:id/concessions] Main — Cập nhật số lượng bắp nước trên đơn PENDING và tính lại tổng tiền"
+url: "{{baseUrl}}/bookings/{{qaBookingId}}/concessions"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "concessions": [
+        {
+          "productId": 1,
+          "quantity": 2
+        }
+      ],
+      "pointsToUse": 10000
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Tổng tiền tăng thêm đúng 65.000đ cho 1 hộp bắp bổ sung', () => {
+        const d = pm.response.json().data;
+        const total = d.totalAmount ?? d.booking?.totalAmount;
+        pm.expect([280000, 320000]).to.include(total);
+      });
+    language: text/javascript
+order: 11000

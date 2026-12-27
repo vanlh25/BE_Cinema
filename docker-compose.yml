@@ -1,0 +1,79 @@
+# Chạy cả hệ thống bằng database và Redis riêng trong Docker, không đụng tới database trên cloud.
+# Cần đặt hai thư mục BE_Cinema và FE_Cinema cạnh nhau.
+name: cinepulse
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cinema
+      POSTGRES_PASSWORD: cinema_local
+      POSTGRES_DB: cinema_db
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinema -d cinema_db"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      # Ghi đè phần kết nối trong .env để luôn dùng database và Redis của Docker
+      PORT: 3000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: cinema
+      DB_PASS: cinema_local
+      DB_NAME: cinema_db
+      DB_SSL: "false"
+      DB_SYNCHRONIZE: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_USER: ""
+      REDIS_PASS: ""
+      REDIS_DB: 0
+      REDIS_TLS: "false"
+      NODE_ENV: production
+      FRONTEND_URL: http://localhost:${WEB_PORT:-5173}
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/movies/genres').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      start_period: 60s
+      retries: 5
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../FE_Cinema
+      args:
+        VITE_API_URL: http://localhost:${API_PORT:-3000}/
+        VITE_SOCKET_URL: ws://localhost:${API_PORT:-3000}/seat
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    ports:
+      - "${WEB_PORT:-5173}:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  redis_data:

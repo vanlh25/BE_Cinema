@@ -1,0 +1,70 @@
+import { EntityManager, In } from 'typeorm';
+import { BookingConcession } from '../../booking/entities/booking-concession.entity';
+import { Booking } from '../../booking/entities/booking.entity';
+import { SeatHold } from '../../booking/entities/seat-hold.entity';
+import { ESeatHoldStatus } from '../../booking/enums/booking.enum';
+import { returnStock } from '../../concession/utils/concession-stock';
+import { EPointChange } from '../../loyalty/enums/loyalty.enum';
+import { changePoints } from '../../loyalty/utils/change-points';
+import { Promotion } from '../../promotion/entities/promotion.entity';
+import { Showtime } from '../../showtime/entities/showtime.entity';
+
+/**
+ * Trả lại mọi tài nguyên mà một đơn đã chiếm: ghế, điểm đã dùng, lượt mã giảm giá và tồn kho bắp nước.
+ * Phải gọi bên trong transaction đã khóa bản ghi booking để không hoàn hai lần.
+ *
+ * @param manager EntityManager của transaction hiện tại
+ * @param booking Đơn đã được khóa ghi
+ * @returns Danh sách seatId của đơn để nhả khóa Redis sau khi commit
+ */
+export async function restoreBookingResources(
+  manager: EntityManager,
+  booking: Booking,
+): Promise<number[]> {
+  const [seatHolds, bookingConcessions] = await Promise.all([
+    manager.find(SeatHold, { where: { bookingId: booking.id } }),
+    manager.find(BookingConcession, { where: { bookingId: booking.id } }),
+  ]);
+
+  const seatHoldIds = seatHolds
+    .filter((hold) => hold.status !== ESeatHoldStatus.RELEASED)
+    .map((hold) => hold.id);
+  if (seatHoldIds.length > 0) {
+    await manager.update(
+      SeatHold,
+      { id: In(seatHoldIds) },
+      { status: ESeatHoldStatus.RELEASED },
+    );
+  }
+
+  if (booking.userId && booking.pointsUsed > 0) {
+    await changePoints(manager, {
+      userId: booking.userId,
+      bookingId: booking.id,
+      type: EPointChange.RETURNED,
+      amount: booking.pointsUsed,
+    });
+  }
+
+  if (booking.promotionId) {
+    await manager
+      .createQueryBuilder()
+      .update(Promotion)
+      .set({ usedCount: () => 'GREATEST("usedCount" - 1, 0)' })
+      .where('id = :promotionId', { promotionId: booking.promotionId })
+      .execute();
+  }
+
+  // Bắp nước đã giao cho khách thì không còn trong kho để trả lại
+  if (bookingConcessions.length > 0 && !booking.concessionsDeliveredAt) {
+    const showtime = await manager.findOne(Showtime, {
+      where: { id: booking.showtimeId },
+      relations: ['room'],
+    });
+    if (showtime) {
+      await returnStock(manager, showtime.room.cinemaId, bookingConcessions);
+    }
+  }
+
+  return seatHolds.map((hold) => hold.seatId);
+}

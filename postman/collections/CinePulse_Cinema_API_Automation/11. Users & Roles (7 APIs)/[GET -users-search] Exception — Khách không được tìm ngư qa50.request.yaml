@@ -1,0 +1,19 @@
+$kind: http-request
+name: "[GET /users/search] Exception — Khách không được tìm người dùng"
+url: "{{baseUrl}}/users/search?keyword=hoang"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 403', () => pm.response.to.have.status(403));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('success = false', () => pm.expect(pm.response.json().success).to.eql(false));
+      pm.test('Lỗi có code và message thân thiện', () => { const e = pm.response.json().error; pm.expect(e.code).to.be.a('string').and.not.empty; pm.expect(e.message).to.be.a('string').and.not.empty; });
+    language: text/javascript
+order: 90500

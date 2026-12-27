@@ -1,0 +1,29 @@
+$kind: http-request
+name: "[POST /bookings/hold-seats] Exception (Concurrency) — Customer 2 tranh ghế 241 đang giữ bị chặn 409 SEAT_ALREADY_HELD"
+url: "{{baseUrl}}/bookings/hold-seats"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "showtimeId": 81,
+      "seatIds": [
+        241
+      ]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{customer2Token}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 409', () => pm.response.to.have.status(409));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["SEAT_ALREADY_HELD"]).to.include(j.error.code); });
+    language: text/javascript
+order: 6000

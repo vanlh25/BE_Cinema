@@ -1,0 +1,33 @@
+$kind: http-request
+name: "[POST /showtimes/bulk] Exception — Quá giới hạn 31 ngày bị từ chối 400 DATE_RANGE_TOO_LARGE"
+url: "{{baseUrl}}/showtimes/bulk"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "movieId": 2,
+      "cinemaId": 1,
+      "startDate": "2026-12-21",
+      "endDate": "2027-01-29",
+      "timeSlots": [
+        "10:00"
+      ],
+      "format": "FORMAT_2D"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["DATE_RANGE_TOO_LARGE","BAD_REQUEST"]).to.include(j.error.code); });
+    language: text/javascript
+order: 10000

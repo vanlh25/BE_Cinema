@@ -1,0 +1,41 @@
+$kind: http-request
+name: "[POST /showtimes] Main — Admin tạo suất chiếu đơn lẻ và kiểm tra công thức tính 4 mốc giờ"
+url: "{{baseUrl}}/showtimes"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "movieId": 1,
+      "roomId": 1,
+      "publicStartTime": "2027-01-01T10:00:00+07:00",
+      "preShowMinutes": 10,
+      "postMovieBufferMinutes": 15,
+      "format": "FORMAT_2D",
+      "status": "SCHEDULED"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 201', () => pm.response.to.have.status(201));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Tính đúng movieStartTime = publicStart + 10m và roomReleaseTime = movieEnd + 15m', () => {
+        const s = pm.response.json().data;
+        const pub = Date.parse(s.publicStartTime);
+        const mStart = Date.parse(s.movieStartTime);
+        const mEnd = Date.parse(s.movieEndTime);
+        const rel = Date.parse(s.roomReleaseTime);
+        pm.expect(mStart - pub).to.eql(10 * 60000);
+        pm.expect(rel - mEnd).to.eql(15 * 60000);
+        pm.environment.set('createdShowtimeId', String(s.id));
+      });
+    language: text/javascript
+order: 6000

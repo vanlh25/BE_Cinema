@@ -1,0 +1,23 @@
+$kind: http-request
+name: "[POST /cinemas/rooms/:roomId/generate-seats] Exception — Phòng #1 đã có suất chiếu bị chặn 409 ROOM_IN_USE"
+url: "{{baseUrl}}/cinemas/rooms/1/generate-seats"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: "{}"
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 409', () => pm.response.to.have.status(409));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["ROOM_IN_USE"]).to.include(j.error.code); });
+    language: text/javascript
+order: 17000

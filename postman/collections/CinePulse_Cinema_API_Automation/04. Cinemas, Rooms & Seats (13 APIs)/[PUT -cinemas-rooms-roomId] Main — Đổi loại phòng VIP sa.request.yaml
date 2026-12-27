@@ -1,0 +1,33 @@
+$kind: http-request
+name: "[PUT /cinemas/rooms/:roomId] Main — Đổi loại phòng VIP sang COUPLE tự sinh lại 20 ghế đôi"
+url: "{{baseUrl}}/cinemas/rooms/{{createdRoomId}}"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "name": "Phòng QA Sweetbox",
+      "roomType": "COUPLE",
+      "status": "ACTIVE"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Phòng đổi sang COUPLE có 2x10=20 ghế và isCouple=true', () => {
+        const r = pm.response.json().data;
+        pm.expect(r.roomType).to.eql('COUPLE');
+        pm.expect(r.totalSeats).to.eql(20);
+        pm.expect(r.isCouple).to.eql(true);
+      });
+    language: text/javascript
+order: 15000

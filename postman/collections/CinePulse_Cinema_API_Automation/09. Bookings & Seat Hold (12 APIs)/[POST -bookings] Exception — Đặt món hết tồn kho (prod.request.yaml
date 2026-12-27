@@ -1,0 +1,35 @@
+$kind: http-request
+name: "[POST /bookings] Exception — Đặt món hết tồn kho (productId=11, stock=0) bị chặn 400"
+url: "{{baseUrl}}/bookings"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "showtimeId": 81,
+      "seatIds": [
+        241
+      ],
+      "concessions": [
+        {
+          "productId": 11,
+          "quantity": 1
+        }
+      ]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["INSUFFICIENT_CONCESSION_STOCK"]).to.include(j.error.code); });
+    language: text/javascript
+order: 9000

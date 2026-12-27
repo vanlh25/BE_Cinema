@@ -1,0 +1,21 @@
+$kind: http-request
+name: "[GET /notifications/unread-count] Main — Đọc số lượng thông báo chưa đọc của user01"
+url: "{{baseUrl}}/notifications/unread-count"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Trả count dạng số nguyên >= 0', () => {
+        const c = pm.response.json().data.count;
+        pm.expect(c).to.be.a('number').and.at.least(0);
+      });
+    language: text/javascript
+order: 2000

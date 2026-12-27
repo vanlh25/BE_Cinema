@@ -1,0 +1,35 @@
+$kind: http-request
+name: "[POST /concessions] Main — Admin tạo món bắp nước mới"
+url: "{{baseUrl}}/concessions"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "name": "Combo QA Postman",
+      "description": "Combo test tự động",
+      "price": 99000,
+      "stockQuantity": 25,
+      "isActive": true
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 201', () => pm.response.to.have.status(201));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Lưu createdConcessionId và khớp giá 99000đ', () => {
+        const p = pm.response.json().data;
+        pm.expect(p.price).to.eql(99000);
+        pm.expect(p.stockQuantity).to.eql(25);
+        pm.environment.set('createdConcessionId', String(p.id));
+      });
+    language: text/javascript
+order: 5000

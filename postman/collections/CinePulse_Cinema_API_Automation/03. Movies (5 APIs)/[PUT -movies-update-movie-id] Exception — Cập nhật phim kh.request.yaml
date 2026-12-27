@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[PUT /movies/update-movie/:id] Exception — Cập nhật phim không tồn tại trả 404"
+url: "{{baseUrl}}/movies/update-movie/999999"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "name": "Ghost Movie"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 404', () => pm.response.to.have.status(404));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["MOVIE_NOT_FOUND","NOT_FOUND"]).to.include(j.error.code); });
+    language: text/javascript
+order: 10000

@@ -1,0 +1,31 @@
+$kind: http-request
+name: "[PUT /cinemas/:id] Main — Cập nhật địa chỉ và trạng thái rạp vừa tạo"
+url: "{{baseUrl}}/cinemas/{{createdCinemaId}}"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "address": "100 Nguyễn Văn Linh, Quận 7",
+      "status": "MAINTENANCE"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Địa chỉ và status cập nhật chính xác', () => {
+        const c = pm.response.json().data;
+        pm.expect(c.address).to.eql('100 Nguyễn Văn Linh, Quận 7');
+        pm.expect(c.status).to.eql('MAINTENANCE');
+      });
+    language: text/javascript
+order: 7000

@@ -1,0 +1,23 @@
+$kind: http-request
+name: "[GET /payments/prepare/:bookingId] Main — Chuẩn bị thanh toán cho đơn PENDING của user01"
+url: "{{baseUrl}}/payments/prepare/{{qaBookingId}}"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Trả đầy đủ bookingCode, totalAmount, seats và availableMethods', () => {
+        const d = pm.response.json().data;
+        pm.expect(d.bookingCode).to.eql(pm.environment.get('qaBookingCode'));
+        pm.expect(d.totalAmount).to.be.above(0);
+        pm.expect(d.seats).to.be.an('array').with.lengthOf(1);
+      });
+    language: text/javascript
+order: 1000

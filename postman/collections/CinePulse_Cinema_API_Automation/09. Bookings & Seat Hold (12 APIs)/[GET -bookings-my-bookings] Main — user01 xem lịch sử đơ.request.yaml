@@ -1,0 +1,31 @@
+$kind: http-request
+name: "[GET /bookings/my-bookings] Main — user01 xem lịch sử đơn phân trang có chứa đơn vừa tạo"
+url: "{{baseUrl}}/bookings/my-bookings?page=1&pageSize=10"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Pagination metadata has valid structure and exact totalPages math', () => {
+        const j = pm.response.json();
+        pm.expect(j.pagination).to.be.an('object');
+        const { page, pageSize, totalItems, totalPages } = j.pagination;
+        pm.expect(page).to.be.a('number').and.at.least(1);
+        pm.expect(pageSize).to.be.a('number').and.within(1, 100);
+        pm.expect(totalItems).to.be.a('number').and.at.least(0);
+        pm.expect(totalPages).to.eql(Math.ceil(totalItems / pageSize));
+        pm.expect(j.data.length).to.be.at.most(pageSize);
+      });
+      pm.test('Đơn mới nhất chứa qaBookingCode', () => {
+        const codes = pm.response.json().data.map(b => b.bookingCode);
+        pm.expect(codes).to.include(pm.environment.get('qaBookingCode'));
+      });
+    language: text/javascript
+order: 12000

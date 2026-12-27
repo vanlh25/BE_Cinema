@@ -1,0 +1,25 @@
+$kind: http-request
+name: "[GET /payments/vnpay/return] Main — Chuyển hướng 302 về FE /booking/payment-result"
+url: "{{baseUrl}}/payments/vnpay/return?vnp_TxnRef={{user01PaidBookingCode}}"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 302', () => pm.response.to.have.status(302));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Header Location trỏ đúng sang /booking/payment-result kèm bookingCode', () => {
+        const loc = pm.response.headers.get('Location') || '';
+        pm.expect(loc).to.include('/booking/payment-result?bookingCode=');
+        pm.expect(loc).to.include(pm.environment.get('user01PaidBookingCode'));
+      });
+      pm.test('Không chèn cờ thành công giả vào URL redirect', () => {
+        const loc = pm.response.headers.get('Location') || '';
+        pm.expect(loc).to.not.include('status=success');
+      });
+      pm.test('Không trả lỗi 5xx', () => pm.expect(pm.response.code).to.be.below(500));
+    language: text/javascript
+settings:
+  followRedirects: false
+order: 11000

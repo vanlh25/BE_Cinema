@@ -1,0 +1,31 @@
+$kind: http-request
+name: "[POST /showtimes] Exception — Tạo suất trùng khung giờ cùng phòng bị chặn 409 SHOWTIME_CONFLICT"
+url: "{{baseUrl}}/showtimes"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "movieId": 1,
+      "roomId": 1,
+      "publicStartTime": "2027-01-01T10:30:00+07:00",
+      "preShowMinutes": 10,
+      "postMovieBufferMinutes": 15,
+      "format": "FORMAT_2D"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 409', () => pm.response.to.have.status(409));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["SHOWTIME_CONFLICT"]).to.include(j.error.code); });
+    language: text/javascript
+order: 7000

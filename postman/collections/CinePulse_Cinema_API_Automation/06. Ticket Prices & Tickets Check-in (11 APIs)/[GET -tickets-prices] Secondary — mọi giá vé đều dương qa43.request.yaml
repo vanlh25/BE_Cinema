@@ -1,0 +1,17 @@
+$kind: http-request
+name: "[GET /tickets/prices] Secondary — mọi giá vé đều dương"
+url: "{{baseUrl}}/tickets/prices"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('success = true', () => pm.expect(pm.response.json().success).to.eql(true));
+      pm.test('Tất cả giá > 0 và không trùng cặp loại phòng/loại ngày', () => { const d = pm.response.json().data; pm.expect(d.every(p => Number(p.price) > 0)).to.eql(true); pm.expect(new Set(d.map(p => p.roomType + p.dayType)).size).to.eql(d.length); });
+    language: text/javascript
+order: 90430

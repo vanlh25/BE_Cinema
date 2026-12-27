@@ -1,0 +1,29 @@
+$kind: http-request
+name: "[POST /auth/send-otp] Main — Gửi OTP thật qua SMTP cho quên mật khẩu"
+url: "{{baseUrl}}/auth/send-otp"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{customer2Email}}",
+      "purpose": "FORGOT_PASSWORD"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('ApiResponse.success is true', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(true); });
+      pm.test('ApiResponse contains message string', () => { const j = pm.response.json(); pm.expect(j.message).to.be.a('string').and.not.empty; });
+      pm.test('Response time under 10000ms', () => pm.expect(pm.response.responseTime).to.be.below(10000));
+      pm.test('Không rò rỉ mã OTP trong payload trả về', () => {
+        const j = pm.response.json();
+        pm.expect(j.data).to.be.null;
+      });
+    language: text/javascript
+order: 7000

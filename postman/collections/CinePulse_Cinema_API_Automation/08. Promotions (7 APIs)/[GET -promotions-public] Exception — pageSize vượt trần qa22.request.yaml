@@ -1,0 +1,17 @@
+$kind: http-request
+name: "[GET /promotions/public] Exception — pageSize vượt trần"
+url: "{{baseUrl}}/promotions/public?page=1&pageSize=101"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('success = false', () => pm.expect(pm.response.json().success).to.eql(false));
+      pm.test('Lỗi có code và message thân thiện', () => { const e = pm.response.json().error; pm.expect(e.code).to.be.a('string').and.not.empty; pm.expect(e.message).to.be.a('string').and.not.empty; });
+    language: text/javascript
+order: 90220

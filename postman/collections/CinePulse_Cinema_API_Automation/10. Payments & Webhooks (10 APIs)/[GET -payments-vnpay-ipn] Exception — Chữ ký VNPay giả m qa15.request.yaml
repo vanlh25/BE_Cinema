@@ -1,0 +1,17 @@
+$kind: http-request
+name: "[GET /payments/vnpay/ipn] Exception — Chữ ký VNPay giả mạo phải trả RspCode 97"
+url: "{{baseUrl}}/payments/vnpay/ipn?vnp_TxnRef=BK202601037&vnp_Amount=100&vnp_ResponseCode=00&vnp_SecureHash=deadbeef"
+method: GET
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 200', () => pm.response.to.have.status(200));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('Có Message phản hồi cho VNPay', () => pm.expect(pm.response.json().Message).to.be.a('string'));
+      pm.test('RspCode = 97 (sai chữ ký), không cập nhật đơn', () => { pm.expect(pm.response.json().RspCode).to.eql('97'); });
+    language: text/javascript
+order: 90150

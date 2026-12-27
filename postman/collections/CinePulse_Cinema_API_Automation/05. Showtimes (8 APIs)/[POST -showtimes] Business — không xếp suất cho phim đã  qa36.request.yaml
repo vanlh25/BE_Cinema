@@ -1,0 +1,25 @@
+$kind: http-request
+name: "[POST /showtimes] Business — không xếp suất cho phim đã ngừng chiếu"
+url: "{{baseUrl}}/showtimes"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"movieId":276,"roomId":2,"publicStartTime":"2027-05-01T10:00:00+07:00","format":"FORMAT_2D"}
+auth:
+  type: bearer
+  credentials:
+    token: "{{adminToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('Response là JSON', () => { pm.response.to.be.json; });
+      pm.test('success = false', () => pm.expect(pm.response.json().success).to.eql(false));
+      pm.test('Lỗi có code và message thân thiện', () => { const e = pm.response.json().error; pm.expect(e.code).to.be.a('string').and.not.empty; pm.expect(e.message).to.be.a('string').and.not.empty; });
+    language: text/javascript
+order: 90360

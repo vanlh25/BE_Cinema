@@ -1,0 +1,22 @@
+$kind: http-request
+name: "[POST /payments/momo/ipn] Exception — Chữ ký MoMo giả mạo bị từ chối"
+url: "{{baseUrl}}/payments/momo/ipn"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"partnerCode":"FAKE","orderId":"BK202601037","requestId":"x","amount":1000,"orderInfo":"x","orderType":"x","transId":1,"resultCode":0,"message":"x","payType":"x","responseTime":1,"extraData":"","signature":"deadbeef"}
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 204', () => pm.response.to.have.status(204));
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Không lộ stack trace hay lỗi SQL', () => pm.expect(pm.response.text()).to.not.match(/at\s+\w+\s+\(|QueryFailedError|duplicate key|relation "/));
+      pm.test('ACK không kèm nội dung', () => pm.expect(pm.response.text()).to.eql(''));
+      pm.test('Không trả dữ liệu đơn hàng', () => pm.expect(pm.response.text()).to.not.include('BK'));
+    language: text/javascript
+order: 90140

@@ -1,0 +1,26 @@
+$kind: http-request
+name: "[POST /tickets/:qrCode/checkin] Exception — Sai rạp (cinemaId=2) bị từ chối 400"
+url: "{{baseUrl}}/tickets/{{user01Qr1}}/checkin"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "cinemaId": 2
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{staffToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP status is 400', () => pm.response.to.have.status(400));
+      pm.test('Response is valid JSON', () => { pm.response.to.be.json; });
+      pm.test('Response time under 4000ms', () => pm.expect(pm.response.responseTime).to.be.below(4000));
+      pm.test('Error envelope has success=false', () => { const j = pm.response.json(); pm.expect(j.success).to.eql(false); });
+      pm.test('Error object contains code and message', () => { const j = pm.response.json(); pm.expect(j.error).to.be.an('object'); pm.expect(j.error.message).to.be.a('string').and.not.empty; pm.expect(["TICKET_WRONG_CINEMA","TICKET_CINEMA_MISMATCH","BAD_REQUEST"]).to.include(j.error.code); });
+    language: text/javascript
+order: 14000

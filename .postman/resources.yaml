@@ -1,0 +1,7 @@
+cloudResources:
+  collections:
+    ../postman/collections/CinePulse_Cinema_API_Automation: 53295851-28d3526f-4a5a-4013-9a6b-9fa6251126fe
+  globals:
+    ../postman/globals/workspace.globals.yaml: 8ffc479d-5314-4d1f-86cc-dae3d3b2afbb
+workspace:
+  id: a96edd5b-5b65-422c-8df3-e713b82ad70a
