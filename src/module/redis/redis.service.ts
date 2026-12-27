@@ -664,4 +664,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async del(key: string): Promise<void> {
     await this.client.del(key);
   }
+
+  /**
+   * Gửi lệnh PING để kiểm tra kết nối Redis còn thông suốt (dùng cho Health Check).
+   */
+  async ping(): Promise<boolean> {
+    const reply = await this.client.ping();
+    return reply.toUpperCase() === 'PONG';
+  }
 }

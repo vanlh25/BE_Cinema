@@ -1,0 +1,54 @@
+# File docker-compose.prod.yml dùng để chạy đồng bộ 3 container (Nginx + Backend + Frontend) trên AWS EC2.
+# File này được GitHub Actions của BE_Cinema tự động copy sang ~/cinepulse/ trên EC2 mỗi khi deploy.
+# Database PostgreSQL và Redis chạy trên Cloud (TLS/SSL), không chạy trên EC2 để tiết kiệm RAM cho t3.micro (1GB).
+
+services:
+  # Service 1: Nginx Reverse Proxy ngoài cùng (duy nhất container này mở cổng 80 và 443 ra Internet).
+  nginx:
+    image: nginx:alpine
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Nạp cấu hình Reverse Proxy của CinePulse đè lên cấu hình mặc định của Nginx.
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # Gắn thư mục chứng chỉ SSL Let's Encrypt do Certbot tạo trên máy host EC2 (chỉ đọc).
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      - cinema-be
+      - cinema-fe
+    networks:
+      - cinepulse-net
+
+  # Service 2: Container Backend NestJS + Socket.IO (không mở port ra ngoài Internet -> đi qua Nginx).
+  cinema-be:
+    image: ghcr.io/vanlh25/cinema-be:latest
+    restart: always
+    # Nạp toàn bộ biến môi trường mật từ file ~/cinepulse/.env nằm riêng trên EC2.
+    env_file:
+      - .env
+    environment:
+      # Giới hạn heap V8 của Node.js khoảng 512MB để an toàn trên EC2 t3.micro (1GB RAM).
+      NODE_OPTIONS: "--max-old-space-size=512"
+    # Kiểm tra định kỳ cả PostgreSQL và Redis qua GET /health để Docker báo trạng thái (healthy).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    networks:
+      - cinepulse-net
+
+  # Service 3: Container Frontend React + Vite (chạy Nginx nội bộ ở cổng 80 trong mạng nội bộ).
+  cinema-fe:
+    image: ghcr.io/vanlh25/cinema-fe:latest
+    restart: always
+    networks:
+      - cinepulse-net
+
+# Mạng nội bộ riêng cho hệ thống CinePulse để các container gọi nhau bằng tên service (cinema-be, cinema-fe).
+networks:
+  cinepulse-net:
+    driver: bridge
