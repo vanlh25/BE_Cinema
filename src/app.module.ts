@@ -10,6 +10,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { join } from 'path';
 
 // Infrastructure Modules
+import { HealthModule } from './module/health/health.module';
 import { RedisModule } from './module/redis/redis.module';
 import { DatabaseModule } from './database/database.module';
 
@@ -80,6 +81,7 @@ import { StatisticsModule } from './module/statistics/statistics.module';
 
     DatabaseModule,
     RedisModule,
+    HealthModule,
 
     AuthModule,
     HomeModule,

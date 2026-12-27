@@ -36,11 +36,13 @@ Trang web ở http://localhost:5173, API ở http://localhost:3000. Database và
 | `npm run start:prod` | Chạy bản đã build |
 | `npm run migration:run` | Cập nhật cấu trúc database |
 
-## Khi đưa lên máy chủ thật
+## Khi đưa lên máy chủ thật (AWS EC2 & CI/CD 4 bước)
 
 - Đặt `NODE_ENV=production` và chạy qua HTTPS, vì cookie đăng nhập chỉ gửi qua HTTPS.
 - `FRONTEND_URL` là địa chỉ trang web, nhiều địa chỉ cách nhau bằng dấu phẩy.
-- `TRUST_PROXY` là địa chỉ proxy đứng trước API. Đặt sai thì giới hạn truy cập tính nhầm IP khách.
+- `TRUST_PROXY` là địa chỉ proxy đứng trước API (`uniquelocal` khi chạy sau container Nginx trong mạng Docker). Đặt sai thì giới hạn truy cập tính nhầm IP khách.
 - Dùng `JWT_ACCESS_SECRET` và `JWT_REFRESH_SECRET` dài, ngẫu nhiên và khác nhau.
+- Đã cấu hình sẵn `docker-compose.prod.yml`, `deploy/nginx/default.conf`, `.env.prod.example`, endpoint `GET /health` và workflow CI/CD 4 bước `.github/workflows/deploy-be.yml`.
+- Xem hướng dẫn triển khai thủ công từng bước tại [DEPLOY_AWS_EC2_README.md](../DEPLOY_AWS_EC2_README.md).
 
 Danh sách API kèm ví dụ nằm trong thư mục `postman`.

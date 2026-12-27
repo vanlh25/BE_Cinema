@@ -1,0 +1,151 @@
+# File kịch bản CI/CD 4 chặng rõ ràng cho repo BE_Cinema:
+# [1. Build & Lint] -> [2. Unit Tests] -> [3. Docker Build & Push] -> [4. Auto Deploy & Health Check]
+
+name: CinePulse BE CI/CD to EC2
+
+on:
+  # Khi mở Pull Request vào nhánh main -> chỉ chạy Chặng 1 (Build & Lint) và Chặng 2 (Unit Tests) để kiểm tra code, chưa deploy.
+  pull_request:
+    branches: [main]
+  # Khi push hoặc merge chính thức vào nhánh main -> chạy đủ cả 4 chặng lên EC2.
+  push:
+    branches: [main]
+  # Cho phép bấm nút "Run workflow" chạy tay ngay trên giao diện GitHub Actions bất cứ lúc nào.
+  workflow_dispatch:
+
+permissions:
+  # Quyền đọc mã nguồn repo.
+  contents: read
+  # Quyền đẩy Docker Image lên kho GitHub Container Registry (ghcr.io).
+  packages: write
+
+jobs:
+  # =====================================================================
+  # CHẶNG 1: BUILD & LINT (KIỂM TRA ESLINT + BIÊN DỊCH NESTJS / TYPESCRIPT)
+  # =====================================================================
+  build:
+    name: 1. Build & Lint (NestJS + ESLint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install, Lint & Build BE
+        run: npm ci && npm run lint:check && npm run build
+
+  # =====================================================================
+  # CHẶNG 2: TEST (CHẠY TOÀN BỘ UNIT TEST BẰNG JEST)
+  # =====================================================================
+  test:
+    name: 2. Unit Tests (Jest)
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Run Jest Unit Tests
+        run: npm ci && npm test
+
+  # =====================================================================
+  # CHẶNG 3: ĐÓNG GÓI DOCKER IMAGE VÀ ĐẨY LÊN GHCR
+  # =====================================================================
+  docker-build:
+    name: 3. Docker Build & Push
+    needs: [test]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & Push BE Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/cinema-be:latest
+
+  # =====================================================================
+  # CHẶNG 4: TRIỂN KHAI TỰ ĐỘNG LÊN EC2 & HEALTH CHECK SAU TRIỂN KHAI
+  # =====================================================================
+  deploy:
+    name: 4. Auto Deploy & Health Check
+    needs: [docker-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Copy file docker-compose.prod.yml và cấu hình Nginx sang thư mục ~/cinepulse trên EC2.
+      - name: Copy Compose & Nginx Config to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "docker-compose.prod.yml,deploy/nginx/default.conf"
+          target: "~/cinepulse"
+      # SSH lên EC2 kéo Image mới nhất về, khởi động lại container rồi gọi GET /api/health xác nhận DB + Redis đều UP.
+      - name: Pull, Restart & Verify Health Check on EC2
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            cd ~/cinepulse
+            docker compose -f docker-compose.prod.yml pull cinema-be
+
+            if docker compose -f docker-compose.prod.yml pull cinema-fe 2>/dev/null; then
+              docker compose -f docker-compose.prod.yml up -d --remove-orphans
+              # Nạp lại cấu hình Nginx & DNS nội bộ để tránh 502 khi IP container thay đổi.
+              docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload 2>/dev/null || true
+              docker image prune -f
+
+              # Health Check sau triển khai: gọi API /api/health kiểm tra NestJS + PostgreSQL + Redis đều trả về "UP".
+              # Lặp tối đa 24 lần x 5 giây = 120 giây để chờ NestJS và TypeORM migrations khởi động xong trên t3.micro.
+              HEALTH_URL="https://cinepulse-qlda.duckdns.org/api/health"
+              for i in $(seq 1 24); do
+                RESPONSE=$(curl -sf "${HEALTH_URL}" 2>/dev/null || true)
+                if echo "${RESPONSE}" | grep -q '"status":"UP"'; then
+                  echo "Health Check thành công ở lần thử ${i}: ${RESPONSE}"
+                  exit 0
+                fi
+                echo "Đang đợi Backend sẵn sàng (${i}/24)..."
+                sleep 5
+              done
+
+              echo "Lỗi: Backend không vượt qua Health Check sau khi triển khai."
+              docker compose -f docker-compose.prod.yml logs --tail=50 cinema-be || true
+              exit 1
+            else
+              # Trường hợp chạy lần đầu khi repo FE_Cinema chưa đẩy image cinema-fe lên GHCR.
+              docker compose -f docker-compose.prod.yml up -d --no-deps cinema-be
+              docker image prune -f
+
+              echo "Chưa có image cinema-fe trên GHCR nên chưa khởi động Nginx. Đang kiểm tra Health Check nội bộ của cinema-be..."
+              for i in $(seq 1 24); do
+                RESPONSE=$(docker compose -f docker-compose.prod.yml exec -T cinema-be node -e "fetch('http://localhost:3000/health').then(async r=>{const t=await r.text();if(!r.ok)process.exit(1);console.log(t);}).catch(()=>process.exit(1))" 2>/dev/null || true)
+                if echo "${RESPONSE}" | grep -q '"status":"UP"'; then
+                  echo "Health Check nội bộ thành công ở lần thử ${i}: ${RESPONSE}"
+                  echo "Bước tiếp theo: chạy workflow FE_Cinema để hoàn tất khởi động Nginx + HTTPS."
+                  exit 0
+                fi
+                echo "Đang đợi Backend sẵn sàng (${i}/24)..."
+                sleep 5
+              done
+
+              echo "Lỗi: Backend không vượt qua Health Check nội bộ."
+              docker compose -f docker-compose.prod.yml logs --tail=50 cinema-be || true
+              exit 1
+            fi
